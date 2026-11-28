@@ -729,6 +729,11 @@
               <button type="button" data-lines-button hidden onclick="openLinesEditor('{{ cam.id }}')"
                       class="px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-xs text-white">📐 Pitch lines</button>
             </div>
+            <label data-detector-row hidden style="display:none;align-items:center;gap:6px;margin-top:6px;font-size:12px;color:#cbd5e1">
+              Detection model
+              <select data-detector-select onchange="chooseDetector('{{ cam.id }}', this.value)"
+                      style="background:#334155;color:#fff;border-radius:4px;padding:2px 6px;font-size:12px"></select>
+            </label>
             <p data-lines-status class="text-xs text-slate-400 mt-1"></p>
           </div>
           <div class="grid grid-cols-2 gap-2">
@@ -3097,6 +3102,26 @@
       panel.querySelector('[data-lines-button]').hidden = !touchline;
       const q = (touchline && report.quality) || {};
       const text = [];
+      // The models stored on the phone. Choosing one here switches it while the camera runs.
+      const row = panel.querySelector('[data-detector-row]');
+      const models = (touchline && report.models) || null;
+      row.hidden = !models;
+      row.style.display = models ? 'flex' : 'none';
+      const select = panel.querySelector('[data-detector-select]');
+      if (models && document.activeElement !== select) {
+        const active = report.detector === 'vision' ? '' : (report.detector || '');
+        const names = [''].concat(models);
+        if (select.dataset.names !== names.join('|')) {
+          select.dataset.names = names.join('|');
+          select.replaceChildren(...names.map((name) => new Option(name || 'Apple built-in', name)));
+        }
+        if (!select.dataset.wanted || select.dataset.wanted === active) {
+          select.value = active;
+          delete select.dataset.wanted;
+        }
+      }
+      if (touchline && report.detector) text.push(`model ${report.detector === 'vision' ? 'Apple built-in' : report.detector}${q.inference_ms != null ? ` (${q.inference_ms} ms a picture)` : ''}`);
+      if (touchline && report.detector_problem) text.push(`model not loaded: ${report.detector_problem}`);
       if (q.pitch_left_deg != null && q.pitch_right_deg != null) text.push(`Pitch ${q.pitch_left_deg.toFixed(0)}° to ${q.pitch_right_deg.toFixed(0)}°`);
       else if (touchline) text.push('No pitch lines: the gimbal follows without limits');
       if (q.heading_deg != null) text.push(`aim ${q.heading_deg.toFixed(0)}°`);
@@ -3106,6 +3131,16 @@
       if (rating) text.push(`Follow rating ${Math.round(rating.score)} of 100 (ball in picture ${rating.ball_pct} % · play ${rating.play_pct} % · last ${rating.seconds} s)`);
       else if (touchline && report.control && report.control.stream === 'live') text.push('Follow rating: switch on the AI Director');
       panel.querySelector('[data-lines-status]').textContent = text.join(' · ');
+    }
+    async function chooseDetector(cam, name) {
+      const select = document.querySelector(`[data-gimbal-panel="${cam}"] [data-detector-select]`);
+      if (select) select.dataset.wanted = name;
+      const {ok, data} = await apiRequest(`/api/cameras/${cam}/detector`, {name});
+      if (!ok) {
+        if (select) delete select.dataset.wanted;
+        return showToast((data && data.error) || 'The model could not be chosen', 'error');
+      }
+      showToast(`Model: ${name || 'Apple built-in'} — the phone switches in a few seconds`, 'info');
     }
     async function loadLinesStill() {
       if (!gimbalLines.cam || gimbalLines.drag) return;

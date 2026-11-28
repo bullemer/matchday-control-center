@@ -564,6 +564,18 @@ def api_camera_tuning(cam_id):
     return jsonify(ok=True, tuning=camera_control.get_tuning(cam_id))
 
 
+@app.post("/api/cameras/<cam_id>/detector")
+@api_endpoint
+def api_camera_detector(cam_id):
+    """Detection model of a Touchline phone: {"name": "<model>" | "" (built-in) | null (phone's own config)}."""
+    if cam_id not in CAMERA_IDS:
+        return jsonify(ok=False, error=f"Unknown camera '{cam_id}'"), 404
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or "name" not in body:
+        raise ValueError("A model name is required")
+    return jsonify(ok=True, detector=camera_control.set_detector(cam_id, body["name"]))
+
+
 @app.post("/api/cameras/<cam_id>/action")
 @api_endpoint
 def api_camera_action(cam_id):

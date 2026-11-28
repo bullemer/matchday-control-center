@@ -77,6 +77,8 @@ TUNING_FILE = None        # set by the app: tuning survives a restart of this ap
 TUNING_MAX = 24
 _TUNING_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _tuning = {}              # cam -> {name: number}
+_detector = {}            # cam -> name of the detection model chosen on the dashboard ("" = the phone's built-in one)
+_MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 
 def _named_numbers(values, what, clearing=False):
@@ -98,12 +100,59 @@ def load_tuning(path):
     with _changed:
         TUNING_FILE = path
         _tuning.clear()
+        _detector.clear()
         try:
             saved = json.loads(path.read_text())
+            chosen = saved.pop("_detector", {})
             for cam, values in saved.items():
                 _tuning[cam] = _named_numbers(values, "tuning")
+            for cam, name in chosen.items():
+                if isinstance(name, str) and (name == "" or _MODEL_NAME.fullmatch(name)):
+                    _detector[cam] = name
         except (OSError, ValueError, AttributeError):
             _tuning.clear()
+            _detector.clear()
+
+
+def _save_tuning():
+    if TUNING_FILE is None:
+        return
+    saved = dict(_tuning)
+    if _detector:
+        saved["_detector"] = dict(_detector)
+    temporary = TUNING_FILE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(saved, sort_keys=True))
+    os.replace(temporary, TUNING_FILE)
+
+
+def _tuning_key(cam):
+    # A phone applies tuning when this key changes, so the chosen model is part of it.
+    if cam in _detector:
+        return json.dumps({"detector": _detector[cam], "tuning": _tuning.get(cam, {})}, sort_keys=True)
+    return _config_key(_tuning.get(cam, {}))
+
+
+def set_detector(cam, name):
+    """Choose the detection model a Touchline phone uses: a name from the list it reports,
+    "" for its built-in people detector, None to go back to the phone's own config file."""
+    if name is not None and (not isinstance(name, str) or not (name == "" or _MODEL_NAME.fullmatch(name))):
+        raise ValueError("Model name: letters, digits, dot, dash and underscore only")
+    with _changed:
+        if name is None:
+            _detector.pop(cam, None)
+        else:
+            offered = (_reports.get(cam) or {}).get("models")
+            if name and offered is not None and name not in offered:
+                raise ValueError(f"The phone has no model named '{name}'")
+            _detector[cam] = name
+        _save_tuning()
+        _changed.notify_all()
+        return _detector.get(cam)
+
+
+def get_detector(cam):
+    with _lock:
+        return _detector.get(cam)
 
 
 def set_tuning(cam, changes):
@@ -120,10 +169,7 @@ def set_tuning(cam, changes):
         if len(values) > TUNING_MAX:
             raise ValueError(f"At most {TUNING_MAX} tuning numbers per camera")
         _tuning[cam] = values
-        if TUNING_FILE is not None:
-            temporary = TUNING_FILE.with_suffix(".tmp")
-            temporary.write_text(json.dumps(_tuning, sort_keys=True))
-            os.replace(temporary, TUNING_FILE)
+        _save_tuning()
         _changed.notify_all()
         return dict(values)
 
@@ -169,6 +215,13 @@ def clean_report(data):
     report["app"] = app[:40] if isinstance(app, str) and app.isprintable() else None
     for key in ("tuning_active", "quality"):  # Touchline: applied values, picture-follows-play numbers
         report[key] = _named_numbers(data[key], key) if data.get(key) is not None else None
+    # Touchline: the detection model in use, why a chosen one failed, and the models on the phone.
+    for key, limit in (("detector", 64), ("detector_problem", 160)):
+        text = data.get(key)
+        report[key] = text[:limit] if isinstance(text, str) and text.isprintable() else None
+    models = data.get("models")
+    report["models"] = ([m for m in models[:16] if isinstance(m, str) and _MODEL_NAME.fullmatch(m)]
+                        if isinstance(models, list) else None)
     if report["zoom_min"] and report["zoom_max"] and report["zoom_min"] > report["zoom_max"]:
         raise ValueError("zoom_min must not exceed zoom_max")
     return report
@@ -239,7 +292,7 @@ def record_report(cam, data, hold=None, tally=None, config=None):
             now_config = _safe_tally(config)
             config_changed = now_config is not None and _config_key(now_config) != known_config
             now_tuning = _tuning.get(cam, {}) if known_tuning is not None else None
-            tuning_changed = now_tuning is not None and _config_key(now_tuning) != known_tuning
+            tuning_changed = now_tuning is not None and _tuning_key(cam) != known_tuning
             pending = _commands.get(cam)
             if pending and now_config is not None and now_config.get("mode") != "gimbal":
                 _commands.pop(cam)
@@ -263,7 +316,9 @@ def record_report(cam, data, hold=None, tally=None, config=None):
                     answer["config_key"] = _config_key(now_config)
                 if now_tuning is not None:
                     answer["tuning"] = dict(now_tuning)
-                    answer["tuning_key"] = _config_key(now_tuning)
+                    answer["tuning_key"] = _tuning_key(cam)
+                    if cam in _detector:
+                        answer["detector"] = _detector[cam]
                 return answer
             _changed.wait(min(left, TALLY_CHECK_S) if (tally or config) else left)
 
@@ -376,3 +431,4 @@ def reset():
         _zoom_requests.clear()
         _commands.clear()
         _tuning.clear()
+        _detector.clear()

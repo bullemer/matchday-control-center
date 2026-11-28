@@ -310,6 +310,33 @@ class TouchlineTuningTests(unittest.TestCase):
         patcher = patch.object(cc, 'TUNING_FILE', self.file)
         patcher.start(); self.addCleanup(patcher.stop)
 
+    def test_chosen_model_reaches_the_phone_and_survives_a_restart(self):
+        report = dict(REPORT, wait=True, zoom_seq=cc._SEQ_BASE, tuning_key='', models=['yolo26s', 'yolov5nu-1280'])
+        first = cc.record_report('cam3', report)
+        self.assertNotIn('detector', first)                      # nothing chosen: the phone keeps its own config
+        self.assertEqual(cc.get_reports()['cam3']['models'], ['yolo26s', 'yolov5nu-1280'])
+        cc.set_detector('cam3', 'yolov5nu-1280')
+        t0 = time.monotonic()
+        answer = cc.record_report('cam3', dict(report, tuning_key=first['tuning_key']), hold=5)
+        self.assertLess(time.monotonic() - t0, 0.5)              # the new choice answers the waiting phone at once
+        self.assertEqual(answer['detector'], 'yolov5nu-1280')
+        self.assertNotEqual(answer['tuning_key'], first['tuning_key'])
+        cc.set_tuning('cam3', {'analysis_hz': 4})
+        cc.load_tuning(self.file)
+        self.assertEqual(cc.get_detector('cam3'), 'yolov5nu-1280')
+        self.assertEqual(cc.get_tuning('cam3'), {'analysis_hz': 4})
+        cc.set_detector('cam3', '')                               # the phone's built-in detector
+        self.assertEqual(cc.record_report('cam3', report)['detector'], '')
+        cc.set_detector('cam3', None)
+        self.assertNotIn('detector', cc.record_report('cam3', report))
+
+    def test_model_must_be_one_the_phone_has(self):
+        cc.record_report('cam3', dict(REPORT, models=['yolo26s']))
+        with self.assertRaises(ValueError):
+            cc.set_detector('cam3', 'missing')
+        with self.assertRaises(ValueError):
+            cc.set_detector('cam3', '../etc/passwd')
+
     def test_other_phones_never_see_tuning(self):
         cc.set_tuning('cam3', {'analysis_hz': 4})
         self.assertNotIn('tuning', cc.record_report('cam3', dict(REPORT)))
