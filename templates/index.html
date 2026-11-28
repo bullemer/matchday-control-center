@@ -28,6 +28,9 @@
     #experiment-editor { width: min(46rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); margin: auto; padding: 1rem;
                     border-radius: .75rem; background: #0f172a; color: #e2e8f0; border: 1px solid #334155; }
     #experiment-editor::backdrop { background: rgb(0 0 0 / .65); }
+    #tuning-editor { width: min(40rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); margin: auto; padding: 1rem;
+                    border-radius: .75rem; background: #0f172a; color: #e2e8f0; border: 1px solid #334155; }
+    #tuning-editor::backdrop { background: rgb(0 0 0 / .65); }
     #fence-box { cursor: crosshair; }
     #pitch-editor { width: min(84rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); margin: auto; padding: 1rem;
       background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: .75rem; }
@@ -731,6 +734,8 @@
               {% endfor %}
               <button type="button" data-lines-button hidden onclick="openLinesEditor('{{ cam.id }}')"
                       class="px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-xs text-white">📐 Pitch lines</button>
+              <button type="button" data-tuning-button hidden onclick="openTuning('{{ cam.id }}')"
+                      class="px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-xs text-white">⚙️ Follow settings</button>
               <button type="button" data-experiment-button hidden onclick="openExperiment('{{ cam.id }}')"
                       class="px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-xs text-white">🧪 Compare</button>
             </div>
@@ -1496,6 +1501,25 @@
         <button id="layout-apply" class="flex-1 bg-brand-blue rounded-lg py-3 font-semibold">Apply layout</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="tuning-editor" aria-labelledby="tuning-title">
+    <div class="flex items-center justify-between gap-2 mb-2">
+      <h3 id="tuning-title" class="text-base font-semibold">⚙️ Follow settings</h3>
+      <span id="tuning-state" class="text-xs text-slate-400"></span>
+    </div>
+    <p class="text-xs text-slate-300 mb-2">Changes reach the phone within a few seconds and stay until you change them again, also across a
+      restart of this dashboard. "On the phone" is what the phone reports it is using right now. A value marked <b>set here</b> comes from this
+      dashboard; the others are the phone's own.</p>
+    <div id="tuning-rows" style="display:grid;grid-template-columns:1fr auto auto;gap:6px 10px;align-items:center;font-size:12px"></div>
+    <p id="tuning-note" style="font-size:12px;color:#fbbf24;min-height:1.2em;margin-top:6px"></p>
+    <div class="flex flex-wrap justify-between gap-2" style="margin-top:8px">
+      <button type="button" onclick="resetTuning()" class="px-3 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-sm">Back to the phone's own values</button>
+      <div class="flex gap-2">
+        <button type="button" onclick="closeTuning()" class="px-3 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-sm">Close</button>
+        <button type="button" id="tuning-apply" onclick="applyTuning()" class="px-4 py-2 rounded-lg bg-brand-green hover:bg-green-600 text-white font-semibold text-sm">Apply</button>
+      </div>
+    </div>
   </dialog>
 
   <dialog id="experiment-editor" aria-labelledby="experiment-title">
@@ -3036,6 +3060,8 @@
     let followRatings = {};   // Touchline cameras: how well the picture kept play in the last minute
     let followExperiments = {};   // Touchline cameras: a running or finished comparison of models and settings
     let experimentCam = null;     // the camera whose comparison dialog is open
+    let tuningCam = null;         // the camera whose follow settings dialog is open
+    let tuningSaved = {};         // the numbers this dashboard sends to that camera
     // Every reporting phone (battery / temperature); zoom buttons only where remote zoom is allowed.
     function reportingPhones() {
       return CAMERA_IDS.filter(c => lastReports[c]);
@@ -3134,6 +3160,8 @@
       const report = lastReports[cam];
       const touchline = !!report && (report.app || '').startsWith('touchline');
       panel.querySelector('[data-lines-button]').hidden = !touchline;
+      panel.querySelector('[data-tuning-button]').hidden = !touchline;
+      if (tuningCam === cam) renderTuning();
       const compare = panel.querySelector('[data-experiment-button]');
       compare.hidden = !touchline;
       const trial = followExperiments[cam];
@@ -3170,6 +3198,100 @@
       if (rating) text.push(`Follow rating ${Math.round(rating.score)} of 100 (ball in picture ${rating.ball_pct} % · play ${rating.play_pct} % · last ${rating.seconds} s)`);
       else if (touchline && report.control && report.control.stream === 'live') text.push('Follow rating: switch on the AI Director');
       panel.querySelector('[data-lines-status]').textContent = text.join(' · ');
+    }
+    // Follow settings of a Touchline camera. The limits are the ones the phone itself enforces.
+    const TUNING_FIELDS = [
+      ['follow_max_deg_s', 'Top turning speed', 'degrees a second; raise it when the gimbal falls behind fast play', 1, 60, 1],
+      ['follow_gain', 'Reaction strength', 'turning speed for play a full picture width off centre', 0, 200, 5],
+      ['follow_deadband', 'Calm zone', 'share of the picture width around the centre in which the gimbal rests', 0, 0.4, 0.01],
+      ['follow_smoothing', 'Smoothing', '1 jumps straight to the wanted speed, smaller eases into it', 0.05, 1, 0.05],
+      ['follow_min_people', 'People needed', 'fewer people than this in view: the gimbal does not follow', 1, 22, 1],
+      ['rest_after_s', 'Return to the middle after', 'seconds without players; 0 never returns (needs pitch lines)', 0, 60, 1],
+      ['rest_deg_s', 'Speed of that return', 'degrees a second', 1, 30, 1],
+      ['analysis_hz', 'Pictures analysed a second', 'more reacts faster and warms the phone', 0.5, 15, 0.5],
+      ['detector_confidence', 'Detection threshold', 'lower finds more distant players and more false ones', 0.05, 0.95, 0.05],
+    ];
+    function renderTuning() {
+      const report = lastReports[tuningCam] || {};
+      const active = report.tuning_active || {};
+      const trial = followExperiments[tuningCam];
+      const busy = !!(trial && trial.running);
+      document.getElementById('tuning-state').textContent = report.age_s == null ? 'no report from the phone' : `phone reported ${report.age_s} s ago`;
+      document.getElementById('tuning-note').textContent = busy ? 'A comparison is running and sets these values itself. Stop it to change them here.' : '';
+      document.getElementById('tuning-apply').disabled = busy;
+      for (const [key] of TUNING_FIELDS) {
+        const shown = document.querySelector(`[data-tuning-active="${key}"]`);
+        if (!shown) continue;
+        const here = key in tuningSaved;
+        shown.textContent = active[key] == null ? '–' : `${active[key]}${here ? ' · set here' : ''}`;
+        shown.style.fontWeight = here ? '700' : '400';
+        const input = document.querySelector(`[data-tuning-input="${key}"]`);
+        if (input.dataset.touched !== '1' && document.activeElement !== input && active[key] != null) input.value = active[key];
+      }
+    }
+    async function openTuning(cam) {
+      tuningCam = cam;
+      tuningSaved = {};
+      const rows = document.getElementById('tuning-rows');
+      const cells = [];
+      for (const text of ['Setting', 'On the phone', 'New value']) {
+        const head = document.createElement('div'); head.textContent = text; head.style.cssText = 'font-weight:600;color:#94a3b8'; cells.push(head);
+      }
+      for (const [key, label, help, low, high, step] of TUNING_FIELDS) {
+        const name = document.createElement('div');
+        const title = document.createElement('div'); title.textContent = label;
+        const hint = document.createElement('div'); hint.textContent = help; hint.style.cssText = 'color:#94a3b8;font-size:11px';
+        name.append(title, hint);
+        const shown = document.createElement('div'); shown.dataset.tuningActive = key; shown.textContent = '–';
+        const input = document.createElement('input');
+        Object.assign(input, {type: 'number', min: low, max: high, step});
+        input.dataset.tuningInput = key;
+        input.setAttribute('aria-label', label);
+        input.style.cssText = 'width:5.5rem;background:#334155;color:#fff;border-radius:4px;padding:3px 6px';
+        // Filled here once: the dialog puts the cursor into the first field, and a field in use is left alone later.
+        const now = ((lastReports[cam] || {}).tuning_active || {})[key];
+        if (now != null) input.value = now;
+        input.addEventListener('input', () => { input.dataset.touched = '1'; });
+        cells.push(name, shown, input);
+      }
+      rows.replaceChildren(...cells);
+      document.getElementById('tuning-title').textContent = `⚙️ Follow settings · ${camLabel(cam)}`;
+      document.getElementById('tuning-editor').showModal();
+      renderTuning();
+      try {
+        const res = await fetch(`/api/cameras/${cam}/tuning`, {signal: AbortSignal.timeout(5000)});
+        const data = await res.json();
+        if (data.ok && tuningCam === cam) { tuningSaved = data.tuning || {}; renderTuning(); }
+      } catch (err) { /* the table still shows what the phone reports */ }
+    }
+    function closeTuning() { document.getElementById('tuning-editor').close(); }
+    document.getElementById('tuning-editor').addEventListener('close', () => { tuningCam = null; });
+    async function sendTuning(changes, done) {
+      const {ok, data} = await apiRequest(`/api/cameras/${tuningCam}/tuning`, changes);
+      if (!ok) return showToast((data && data.error) || 'The settings could not be sent', 'error');
+      tuningSaved = data.tuning || {};
+      for (const input of document.querySelectorAll('[data-tuning-input]')) delete input.dataset.touched;
+      renderTuning();
+      showToast(done, 'info');
+    }
+    async function applyTuning() {
+      const active = (lastReports[tuningCam] || {}).tuning_active || {};
+      const changes = {};
+      for (const [key, label, , low, high] of TUNING_FIELDS) {
+        const input = document.querySelector(`[data-tuning-input="${key}"]`);
+        if (input.dataset.touched !== '1' || input.value === '') continue;
+        const value = Number(input.value);
+        if (!Number.isFinite(value) || value < low || value > high) return showToast(`${label}: ${low} to ${high}`, 'error');
+        if (value !== active[key]) changes[key] = value;
+      }
+      if (!Object.keys(changes).length) return showToast('Nothing changed', 'info');
+      await sendTuning(changes, 'Sent. The phone takes the new values in a few seconds.');
+    }
+    async function resetTuning() {
+      const changes = {};
+      for (const [key] of TUNING_FIELDS) if (key in tuningSaved) changes[key] = null;
+      if (!Object.keys(changes).length) return showToast('This dashboard sets none of these values', 'info');
+      await sendTuning(changes, "The phone goes back to its own values.");
     }
     // Comparison of models and settings. A variant line reads "name: model=<model> key=number ...".
     function experimentLine(variant) {
