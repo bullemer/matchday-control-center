@@ -25,6 +25,9 @@
     #lines-editor { width: min(64rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); margin: auto; padding: 1rem;
                     border-radius: .75rem; background: #0f172a; color: #e2e8f0; border: 1px solid #334155; }
     #lines-editor::backdrop { background: rgb(0 0 0 / .65); }
+    #experiment-editor { width: min(46rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); margin: auto; padding: 1rem;
+                    border-radius: .75rem; background: #0f172a; color: #e2e8f0; border: 1px solid #334155; }
+    #experiment-editor::backdrop { background: rgb(0 0 0 / .65); }
     #fence-box { cursor: crosshair; }
     #pitch-editor { width: min(84rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); margin: auto; padding: 1rem;
       background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: .75rem; }
@@ -728,6 +731,8 @@
               {% endfor %}
               <button type="button" data-lines-button hidden onclick="openLinesEditor('{{ cam.id }}')"
                       class="px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-xs text-white">📐 Pitch lines</button>
+              <button type="button" data-experiment-button hidden onclick="openExperiment('{{ cam.id }}')"
+                      class="px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-xs text-white">🧪 Compare</button>
             </div>
             <label data-detector-row hidden style="display:none;align-items:center;gap:6px;margin-top:6px;font-size:12px;color:#cbd5e1">
               Detection model
@@ -1491,6 +1496,33 @@
         <button id="layout-apply" class="flex-1 bg-brand-blue rounded-lg py-3 font-semibold">Apply layout</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="experiment-editor" aria-labelledby="experiment-title">
+    <div class="flex items-center justify-between gap-2 mb-2">
+      <h3 id="experiment-title" class="text-base font-semibold">🧪 Compare models and settings</h3>
+      <span id="experiment-state" class="text-xs text-slate-400"></span>
+    </div>
+    <p class="text-xs text-slate-300 mb-2">The phone switches from one variant to the next in blocks, and the AI Director rates the picture of each
+      block. Needs: the camera's stream live, the AI Director on, Follow play on. One variant per line:
+      <code>name: model=yolo26s-1280 follow_max_deg_s=20</code>. Leave <code>model=</code> empty for Apple's built-in detector; leave it out to
+      keep the current model. No two blocks see the same play, so trust a difference only after several rounds.</p>
+    <textarea id="experiment-variants" rows="6" spellcheck="false"
+              style="width:100%;background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:6px;padding:6px;font:12px ui-monospace,monospace"></textarea>
+    <label style="display:flex;align-items:center;gap:6px;margin:8px 0;font-size:12px;color:#cbd5e1">
+      Minutes per block
+      <input id="experiment-minutes" type="number" min="1" max="15" step="1" value="3"
+             style="width:4rem;background:#334155;color:#fff;border-radius:4px;padding:2px 6px">
+    </label>
+    <p id="experiment-note" style="font-size:12px;color:#fbbf24;min-height:1.2em"></p>
+    <table id="experiment-table" style="width:100%;font-size:12px;border-collapse:collapse;margin:6px 0 10px"></table>
+    <div class="flex flex-wrap justify-between gap-2">
+      <button type="button" onclick="closeExperiment()" class="px-3 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-sm">Close</button>
+      <div class="flex gap-2">
+        <button type="button" id="experiment-stop" onclick="stopExperiment()" class="px-3 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-sm">Stop and put back</button>
+        <button type="button" id="experiment-start" onclick="startExperiment()" class="px-4 py-2 rounded-lg bg-brand-green hover:bg-green-600 text-white font-semibold text-sm">Start</button>
+      </div>
+    </div>
   </dialog>
 
   <dialog id="lines-editor" aria-labelledby="lines-editor-title">
@@ -3002,6 +3034,8 @@
     let matchZoomChoice = null;
     let lastReports = {};
     let followRatings = {};   // Touchline cameras: how well the picture kept play in the last minute
+    let followExperiments = {};   // Touchline cameras: a running or finished comparison of models and settings
+    let experimentCam = null;     // the camera whose comparison dialog is open
     // Every reporting phone (battery / temperature); zoom buttons only where remote zoom is allowed.
     function reportingPhones() {
       return CAMERA_IDS.filter(c => lastReports[c]);
@@ -3100,6 +3134,11 @@
       const report = lastReports[cam];
       const touchline = !!report && (report.app || '').startsWith('touchline');
       panel.querySelector('[data-lines-button]').hidden = !touchline;
+      const compare = panel.querySelector('[data-experiment-button]');
+      compare.hidden = !touchline;
+      const trial = followExperiments[cam];
+      compare.textContent = trial && trial.running ? `🧪 Comparing: ${trial.current}` : '🧪 Compare';
+      if (experimentCam === cam) renderExperiment();
       const q = (touchline && report.quality) || {};
       const text = [];
       // The models stored on the phone. Choosing one here switches it while the camera runs.
@@ -3131,6 +3170,91 @@
       if (rating) text.push(`Follow rating ${Math.round(rating.score)} of 100 (ball in picture ${rating.ball_pct} % · play ${rating.play_pct} % · last ${rating.seconds} s)`);
       else if (touchline && report.control && report.control.stream === 'live') text.push('Follow rating: switch on the AI Director');
       panel.querySelector('[data-lines-status]').textContent = text.join(' · ');
+    }
+    // Comparison of models and settings. A variant line reads "name: model=<model> key=number ...".
+    function experimentLine(variant) {
+      const parts = [];
+      if (variant.detector != null) parts.push(`model=${variant.detector}`);
+      for (const [key, value] of Object.entries(variant.tuning || {})) parts.push(`${key}=${value}`);
+      return `${variant.label}: ${parts.join(' ')}`;
+    }
+    function parseExperimentLines(text) {
+      const variants = [];
+      for (const raw of text.split('\n')) {
+        const line = raw.trim();
+        if (!line) continue;
+        const colon = line.indexOf(':');
+        if (colon < 1) throw new Error(`"${line}": start the line with a name and a colon`);
+        const variant = {label: line.slice(0, colon).trim(), tuning: {}};
+        for (const part of line.slice(colon + 1).trim().split(/\s+/).filter(Boolean)) {
+          const equals = part.indexOf('=');
+          if (equals < 1) throw new Error(`${variant.label}: "${part}" is not key=value`);
+          const key = part.slice(0, equals), value = part.slice(equals + 1);
+          if (key === 'model') variant.detector = value;
+          else if (value === '' || !Number.isFinite(Number(value))) throw new Error(`${variant.label}: ${key} needs a number`);
+          else variant.tuning[key] = Number(value);
+        }
+        variants.push(variant);
+      }
+      return variants;
+    }
+    function renderExperiment() {
+      const trial = followExperiments[experimentCam];
+      const running = !!(trial && trial.running);
+      document.getElementById('experiment-start').hidden = running;
+      document.getElementById('experiment-stop').hidden = !running;
+      document.getElementById('experiment-variants').disabled = running;
+      document.getElementById('experiment-minutes').disabled = running;
+      const state = document.getElementById('experiment-state');
+      const note = document.getElementById('experiment-note');
+      const table = document.getElementById('experiment-table');
+      if (!trial) { state.textContent = ''; note.textContent = ''; table.replaceChildren(); return; }
+      state.textContent = running
+        ? `${trial.current} · ${trial.settling ? 'settling' : `${trial.rated} pictures rated`} · ${Math.floor(trial.left_s / 60)}:${String(trial.left_s % 60).padStart(2, '0')} left · ${trial.rounds} full rounds`
+        : `finished after ${trial.minutes} min · ${trial.rounds} full rounds`;
+      note.textContent = running && trial.note ? `Not counting right now: ${trial.note}` : '';
+      const cell = (text, head) => { const el = document.createElement(head ? 'th' : 'td'); el.textContent = text; el.style.cssText = 'text-align:left;padding:3px 6px;border-bottom:1px solid #334155'; return el; };
+      const rows = [['Variant', 'Score', 'Blocks', 'Lowest to highest block', 'Ball in picture', 'Play in picture'].map((t) => cell(t, true))];
+      for (const row of trial.variants) {
+        rows.push([row.label, row.score == null ? '–' : row.score.toFixed(1), row.blocks,
+                   row.score == null ? '–' : `${row.low} to ${row.high}`,
+                   row.score == null ? '–' : `${row.ball_pct} %`, row.score == null ? '–' : `${row.play_pct} %`].map((t) => cell(String(t))));
+      }
+      table.replaceChildren(...rows.map((cells) => { const tr = document.createElement('tr'); tr.append(...cells); return tr; }));
+    }
+    function openExperiment(cam) {
+      experimentCam = cam;
+      const trial = followExperiments[cam];
+      const report = lastReports[cam] || {};
+      const box = document.getElementById('experiment-variants');
+      if (trial) {
+        box.value = trial.variants.map(experimentLine).sort().join('\n');
+        document.getElementById('experiment-minutes').value = Math.round(trial.block_s / 60);
+      } else if (!box.value.trim()) {
+        box.value = (report.models || []).map((name) => `${name}: model=${name}`).join('\n');
+      }
+      document.getElementById('experiment-title').textContent = `🧪 Compare models and settings · ${camLabel(cam)}`;
+      renderExperiment();
+      document.getElementById('experiment-editor').showModal();
+    }
+    function closeExperiment() { document.getElementById('experiment-editor').close(); }
+    document.getElementById('experiment-editor').addEventListener('close', () => { experimentCam = null; });
+    async function startExperiment() {
+      let variants;
+      try { variants = parseExperimentLines(document.getElementById('experiment-variants').value); }
+      catch (err) { return showToast(err.message, 'error'); }
+      const block_s = 60 * Number(document.getElementById('experiment-minutes').value);
+      const {ok, data} = await apiRequest(`/api/cameras/${experimentCam}/experiment`, {action: 'start', variants, block_s});
+      if (!ok) return showToast((data && data.error) || 'The comparison could not start', 'error');
+      followExperiments[experimentCam] = data.experiment;
+      renderExperiment();
+    }
+    async function stopExperiment() {
+      const {ok, data} = await apiRequest(`/api/cameras/${experimentCam}/experiment`, {action: 'stop'});
+      if (!ok) return showToast((data && data.error) || 'The comparison could not be stopped', 'error');
+      followExperiments[experimentCam] = data.experiment;
+      renderExperiment();
+      showToast('Comparison stopped. The phone is back on the model and settings from before.', 'info');
     }
     async function chooseDetector(cam, name) {
       const select = document.querySelector(`[data-gimbal-panel="${cam}"] [data-detector-select]`);
@@ -4478,6 +4602,7 @@
       if (data.camera_list) renderCameraNames(data.camera_list);
       renderCameraInputs(data.camera_inputs || {});
       followRatings = data.follow_ratings || {};
+      followExperiments = data.follow_experiments || {};
       renderCameraReports(data.camera_reports || {});
       state.suggestion = data.director_suggestion || null;
       renderSuggestion();

@@ -25,6 +25,7 @@ from functools import wraps
 from flask import Flask, Response, jsonify, render_template, request, send_file
 import recordings
 import camera_control
+import follow_experiment
 import follow_rating
 import media_engine
 import settings_store
@@ -564,6 +565,23 @@ def api_camera_tuning(cam_id):
     return jsonify(ok=True, tuning=camera_control.get_tuning(cam_id))
 
 
+@app.route("/api/cameras/<cam_id>/experiment", methods=["GET", "POST"])
+@api_endpoint
+def api_camera_experiment(cam_id):
+    """Compare models and settings on a Touchline camera, rated by the AI Director.
+    POST {"action": "start", "block_s": 180, "variants": [{"label", "detector"?, "tuning"?}, ...]} or {"action": "stop"}."""
+    if cam_id not in CAMERA_IDS:
+        return jsonify(ok=False, error=f"Unknown camera '{cam_id}'"), 404
+    if request.method == "POST":
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or body.get("action") not in ("start", "stop"):
+            raise ValueError("action must be start or stop")
+        if body["action"] == "stop":
+            return jsonify(ok=True, experiment=follow_experiment.stop(cam_id))
+        return jsonify(ok=True, experiment=follow_experiment.start(cam_id, body.get("variants"), body.get("block_s")))
+    return jsonify(ok=True, experiment=follow_experiment.status(cam_id))
+
+
 @app.post("/api/cameras/<cam_id>/detector")
 @api_endpoint
 def api_camera_detector(cam_id):
@@ -703,6 +721,7 @@ def api_status():
         "camera_inputs": get_camera_inputs(),
         "camera_reports": camera_control.get_reports(),
         "follow_ratings": follow_rating.summaries(),
+        "follow_experiments": follow_experiment.statuses(),
         "director_suggestion": ai_director.suggestion(),
         "mediamtx": mediamtx,
         "stream": stream,
@@ -1779,6 +1798,7 @@ def initialize():
     settings_store.load()
     camera_control.load_tuning(RUNTIME_DIR / "camera-tuning.json")
     follow_rating.LOG_FILE = RUNTIME_DIR / "follow-rating.csv"
+    follow_experiment.LOG_FILE = RUNTIME_DIR / "follow-experiment.csv"
     _apply_match_defaults()
     try:
         recordings.configure_storage(settings_store.get("recordings_dir"), settings_store.get("min_free_gb"))

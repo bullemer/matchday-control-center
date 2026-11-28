@@ -18,6 +18,7 @@ from pathlib import Path
 
 import camera_control
 import director_scoring
+import follow_experiment
 import follow_rating
 import media_engine
 import pitch_map
@@ -420,6 +421,7 @@ def _rate_followers(now=None):
         following = (report.get("control") or {}).get("tracking") is True
         follow_rating.add(cam, cams[cam], following, now)
         follow_rating.log_row(cam, report.get("tuning_active"), now)
+        follow_experiment.add(cam, cams[cam], report, now)
 
 
 # --- Suggest mode ----------------------------------------------------------------------
