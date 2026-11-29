@@ -3193,6 +3193,8 @@
       if (q.pitch_left_deg != null && q.pitch_right_deg != null) text.push(`Pitch ${q.pitch_left_deg.toFixed(0)}° to ${q.pitch_right_deg.toFixed(0)}°`);
       else if (q.pitch_check_required) text.push('Gimbal reconnected: mark or clear the pitch before following');
       else if (touchline) text.push('No pitch lines: the gimbal follows without limits');
+      const recordingWide = touchline && (report.tuning_active || {}).record_wide;
+      if (recordingWide || q.record_waiting) text.push(`${recordingWide ? 'Recording the wide lens' : 'Wide-lens recording'}${q.record_waiting ? ` · ${q.record_waiting} files wait on the phone${report.control && report.control.stream !== 'stopped' ? ' until the stream is stopped' : ''}` : ''}`);
       if (q.heading_deg != null) text.push(`aim ${q.heading_deg.toFixed(0)}°`);
       if (q.people != null) text.push(`${q.people} people in view`);
       if (q.stream_mbps != null) text.push(`sends ${q.stream_mbps.toFixed(1)} Mbit/s at ${Math.round(q.stream_fps || 0)} fps`);
@@ -3214,6 +3216,7 @@
       ['detector_confidence', 'Detection threshold', 'lower finds more distant players and more false ones', 0.05, 0.95, 0.05],
       ['steer_soccer', 'Steer with ball and player group', '1 follows the ball and the busiest group, 0 the middle of all players', 0, 1, 1],
       ['pitch_auto', 'Only count people on the grass', '1 leaves out people beside the pitch, 0 counts everyone in view', 0, 1, 1],
+      ['record_wide', 'Record the wide lens', '1 keeps the whole wide picture on the phone; it is copied to this laptop while the stream is stopped', 0, 1, 1],
     ];
     function renderTuning() {
       const report = lastReports[tuningCam] || {};

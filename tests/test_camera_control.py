@@ -227,6 +227,31 @@ class CameraReportApiTests(unittest.TestCase):
         a.app.config['OPERATOR_PASSWORD'] = 'pw'
         self.client = a.app.test_client()
 
+    def test_touchline_recording_upload_is_kept_per_session(self):
+        import tempfile, pathlib
+        folder = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(__import__('shutil').rmtree, folder, True)
+        for target, value in ((self.a, 'secret'),):
+            patcher = patch.object(target, 'camera_password', return_value=value)
+            patcher.start(); self.addCleanup(patcher.stop)
+        patcher = patch.object(self.a.recordings, 'RECORDINGS_DIR', folder)
+        patcher.start(); self.addCleanup(patcher.stop)
+        head = {'X-Camera-Password': 'secret', 'X-Recording-Session': '2026-11-29T10-00-00.000Z-ABC',
+                'X-Recording-File': 'wide-0001-123.mov'}
+        send = lambda headers, data=b'movie' * 1000: self.client.post(
+            '/api/camera-report/cam3/recording', data=data, headers=headers, content_type='application/octet-stream')
+        r = send(head)
+        self.assertEqual((r.status_code, r.get_json()['bytes']), (200, 5000))
+        kept = folder / 'touchline' / 'cam3' / head['X-Recording-Session'] / 'wide-0001-123.mov'
+        self.assertEqual(kept.read_bytes(), b'movie' * 1000)
+        self.assertEqual([p.name for p in kept.parent.iterdir()], ['wide-0001-123.mov'])
+        self.assertEqual(send(dict(head, **{'X-Recording-File': 'session.jsonl'}), b'{}\n').status_code, 200)
+        self.assertEqual(send(dict(head, **{'X-Camera-Password': 'wrong'})).status_code, 401)
+        self.assertEqual(send(dict(head, **{'X-Recording-File': '../evil.mov'})).status_code, 400)
+        self.assertEqual(send(dict(head, **{'X-Recording-Session': '..'})).status_code, 400)
+        self.assertEqual(send(dict(head, **{'X-Recording-File': 'run.sh'})).status_code, 400)
+        self.assertEqual(send(head, b'').status_code, 413)
+
     def test_touchline_still_round_trip(self):
         patcher = patch.object(self.a, 'camera_password', return_value='secret')
         patcher.start(); self.addCleanup(patcher.stop)

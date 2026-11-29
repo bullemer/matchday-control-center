@@ -342,6 +342,55 @@ def api_camera_still_upload(cam_id):
     return jsonify(ok=True)
 
 
+_RECORDING_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}")
+RECORDING_MAX = 900 * 1024 * 1024   # one file: a few minutes of the wide lens, or a session log
+
+
+@app.route("/api/camera-report/<cam_id>/recording", methods=["POST"])
+@api_endpoint
+def api_camera_recording_upload(cam_id):
+    """A Touchline phone hands over one file of its wide-lens recording (or the session log that
+    belongs to it). Kept under <recordings>/touchline/<camera>/<session>/ for replays."""
+    if cam_id not in CAMERA_IDS:
+        return jsonify(ok=False, error=f"Unknown camera '{cam_id}'"), 404
+    password = camera_password()
+    if password and not secrets.compare_digest(request.headers.get("X-Camera-Password", "").encode(), password.encode()):
+        return jsonify(ok=False, error="Camera password required"), 401
+    session = request.headers.get("X-Recording-Session", "")
+    name = request.headers.get("X-Recording-File", "")
+    if not _RECORDING_NAME.fullmatch(session) or not _RECORDING_NAME.fullmatch(name) \
+            or not name.endswith((".mov", ".jsonl")):
+        return jsonify(ok=False, error="Not a valid recording name"), 400
+    size = request.content_length
+    if size is None or size <= 0 or size > RECORDING_MAX:
+        return jsonify(ok=False, error="Recording file too large or empty"), 413
+    folder = recordings.RECORDINGS_DIR / "touchline" / cam_id / session
+    free = recordings.shutil.disk_usage(recordings.RECORDINGS_DIR if recordings.RECORDINGS_DIR.is_dir()
+                                        else recordings.RECORDINGS_DIR.parent).free
+    if free < size + 2 * 1024 ** 3:
+        return jsonify(ok=False, error="The laptop's recordings disk is nearly full"), 507
+    request.max_content_length = RECORDING_MAX  # the app-wide limit is for small JSON
+    folder.mkdir(parents=True, exist_ok=True)
+    part = folder / f".{name}.part"
+    written = 0
+    try:
+        with open(part, "wb") as handle:
+            while True:
+                chunk = request.stream.read(1024 * 1024)
+                if not chunk:
+                    break
+                written += len(chunk)
+                handle.write(chunk)
+        if written != size:
+            return jsonify(ok=False, error="The upload broke off"), 400
+        os.replace(part, folder / name)
+    finally:
+        if part.exists():
+            part.unlink()
+    log.info("Touchline recording %s/%s/%s: %.1f MB", cam_id, session, name, written / 1e6)
+    return jsonify(ok=True, bytes=written)
+
+
 @app.route("/api/cameras/<cam_id>/still")
 @api_endpoint
 def api_camera_still(cam_id):
