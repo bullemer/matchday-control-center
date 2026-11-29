@@ -3188,8 +3188,10 @@
         }
       }
       if (touchline && report.detector) text.push(`model ${report.detector === 'vision' ? 'Apple built-in' : report.detector}${q.inference_ms != null ? ` (${q.inference_ms} ms a picture)` : ''}`);
-      if (touchline && report.detector_problem) text.push(`model not loaded: ${report.detector_problem}`);
+      if (touchline && report.detector_problem) text.push(`Analysis: ${report.detector_problem}`);
+      if (touchline && report.stream_problem) text.push(`Stream: ${report.stream_problem}`);
       if (q.pitch_left_deg != null && q.pitch_right_deg != null) text.push(`Pitch ${q.pitch_left_deg.toFixed(0)}° to ${q.pitch_right_deg.toFixed(0)}°`);
+      else if (q.pitch_check_required) text.push('Gimbal reconnected: mark or clear the pitch before following');
       else if (touchline) text.push('No pitch lines: the gimbal follows without limits');
       if (q.heading_deg != null) text.push(`aim ${q.heading_deg.toFixed(0)}°`);
       if (q.people != null) text.push(`${q.people} people in view`);
@@ -3210,6 +3212,8 @@
       ['rest_deg_s', 'Speed of that return', 'degrees a second', 1, 30, 1],
       ['analysis_hz', 'Pictures analysed a second', 'more reacts faster and warms the phone', 0.5, 15, 0.5],
       ['detector_confidence', 'Detection threshold', 'lower finds more distant players and more false ones', 0.05, 0.95, 0.05],
+      ['steer_soccer', 'Steer with ball and player group', '1 follows the ball and the busiest group, 0 the middle of all players', 0, 1, 1],
+      ['pitch_auto', 'Only count people on the grass', '1 leaves out people beside the pitch, 0 counts everyone in view', 0, 1, 1],
     ];
     function renderTuning() {
       const report = lastReports[tuningCam] || {};
@@ -3391,12 +3395,18 @@
     async function loadLinesStill() {
       if (!gimbalLines.cam || gimbalLines.drag) return;
       try {
-        const res = await fetch(`/api/cameras/${gimbalLines.cam}/still`, {signal: AbortSignal.timeout(5000)});
+        const cam = gimbalLines.cam;
+        const res = await fetch(`/api/cameras/${cam}/still`, {signal: AbortSignal.timeout(5000)});
         if (!res.ok) throw new Error('none');
         const heading = parseFloat(res.headers.get('X-Heading-Deg'));
         const fov = parseFloat(res.headers.get('X-Fov-Deg'));
         const blob = await res.blob();
-        if (gimbalLines.drag) return;
+        if (gimbalLines.drag || gimbalLines.cam !== cam) return;
+        const mount = res.headers.get('X-Pitch-Mount');
+        if (gimbalLines.mount && gimbalLines.mount !== mount) {
+          gimbalLines.left = gimbalLines.right = null;
+        }
+        gimbalLines.mount = mount;
         const img = document.getElementById('lines-img');
         const old = img.src;
         img.src = URL.createObjectURL(blob);
@@ -3447,7 +3457,7 @@
     }
     function openLinesEditor(cam) {
       const q = (lastReports[cam] || {}).quality || {};
-      Object.assign(gimbalLines, {cam, heading: null, drag: null,
+      Object.assign(gimbalLines, {cam, heading: null, mount: q.pitch_mount ? String(q.pitch_mount) : null, drag: null,
                                 left: q.pitch_left_deg ?? null, right: q.pitch_right_deg ?? null});
       document.getElementById('lines-editor-title').textContent = `📐 Pitch lines · ${camLabel(cam)}`;
       document.getElementById('lines-loading').style.display = '';
@@ -3467,7 +3477,8 @@
       let {cam, left, right} = gimbalLines;
       if ((left == null) !== (right == null)) return showToast('Set both lines, or remove both', 'info');
       if (left != null && linesTurn(left, right) < 0) [left, right] = [right, left];
-      const {ok, data} = await apiRequest(`/api/cameras/${cam}/tuning`, {pitch_left_deg: left, pitch_right_deg: right});
+      const {ok, data} = await apiRequest(`/api/cameras/${cam}/tuning`, {pitch_left_deg: left, pitch_right_deg: right,
+        pitch_mount: gimbalLines.mount ? Number(gimbalLines.mount) : null});
       if (!ok) return showToast('❌ ' + (data.error || 'Saving the pitch lines failed'), 'error');
       showToast(left != null ? `📐 Pitch lines sent to ${camLabel(cam)}` : `Pitch lines removed for ${camLabel(cam)}`, 'success');
       closeLinesEditor();

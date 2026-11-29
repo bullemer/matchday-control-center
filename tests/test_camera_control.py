@@ -84,6 +84,16 @@ class PhoneActionTests(unittest.TestCase):
                           gimbal='disconnected', tracking=False)
         cc.record_report('cam1', self.phone)
 
+    def test_multiline_inference_error_survives_report_cleanup(self):
+        report = cc.clean_report({"detector_problem": "Inference failed\nUnexpected output"})
+        self.assertEqual(report["detector_problem"], "Inference failed Unexpected output")
+
+    def test_touchline_only_offers_implemented_actions(self):
+        for state, actions in (("ready", ["start_stream", "start_tracking"]),
+                               ("disconnected", ["start_stream"])):
+            cc.record_report("cam1", dict(self.phone, app="touchline 0.1.0", gimbal=state))
+            self.assertEqual(cc.get_reports()["cam1"]["control"]["actions"], actions)
+
     def test_all_actions_require_confirmation_and_use_reported_state(self):
         for action, update in [
             ('connect_gimbal', {'gimbal': 'ready'}), ('start_tracking', {'tracking': True}),
@@ -226,7 +236,7 @@ class CameraReportApiTests(unittest.TestCase):
         send = lambda **kw: self.client.post('/api/camera-report/cam3/still', data=kw.pop('data', jpeg),
                                              content_type='image/jpeg', **kw)
         self.assertEqual(send().status_code, 401)
-        phone = {'X-Camera-Password': 'secret', 'X-Heading-Deg': '-12.5', 'X-Fov-Deg': '106.2'}
+        phone = {'X-Camera-Password': 'secret', 'X-Heading-Deg': '-12.5', 'X-Fov-Deg': '106.2', 'X-Pitch-Mount': '12345'}
         self.assertEqual(send(data=b'not a picture', headers=phone).status_code, 400)
         self.assertEqual(send(data=b'\xff\xd8' + b'x' * cc.STILL_MAX, headers=phone).status_code, 413)
         self.assertEqual(self.client.get('/api/cameras/cam3/still', headers=auth).status_code, 404)
@@ -235,6 +245,7 @@ class CameraReportApiTests(unittest.TestCase):
         r = self.client.get('/api/cameras/cam3/still', headers=auth)
         self.assertEqual((r.status_code, r.data, r.mimetype), (200, jpeg, 'image/jpeg'))
         self.assertEqual((r.headers['X-Heading-Deg'], r.headers['X-Fov-Deg']), ('-12.50', '106.20'))
+        self.assertEqual(r.headers['X-Pitch-Mount'], '12345')
         # A direction that is no number is dropped; the picture is still kept.
         self.assertEqual(send(headers=dict(phone, **{'X-Heading-Deg': 'nan'})).status_code, 200)
         self.assertNotIn('X-Heading-Deg', self.client.get('/api/cameras/cam3/still', headers=auth).headers)

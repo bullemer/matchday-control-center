@@ -338,7 +338,7 @@ def api_camera_still_upload(cam_id):
         return jsonify(ok=False, error="Picture too large"), 413
     request.max_content_length = camera_control.STILL_MAX  # the app-wide limit is for small JSON
     camera_control.store_still(cam_id, request.get_data(), heading=request.headers.get("X-Heading-Deg"),
-                               fov=request.headers.get("X-Fov-Deg"))
+                               fov=request.headers.get("X-Fov-Deg"), mount=request.headers.get("X-Pitch-Mount"))
     return jsonify(ok=True)
 
 
@@ -355,6 +355,8 @@ def api_camera_still(cam_id):
     for name, key in (("X-Heading-Deg", "heading"), ("X-Fov-Deg", "fov")):
         if still[key] is not None:
             response.headers[name] = f"{still[key]:.2f}"
+    if still.get("mount") is not None:
+        response.headers["X-Pitch-Mount"] = str(int(still["mount"]))
     return response
 
 

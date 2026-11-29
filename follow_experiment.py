@@ -111,6 +111,9 @@ def _confirmed(variant, run, report):
     """Does the phone say it runs this variant? Returns why not, or ''."""
     if not (report.get("control") or {}).get("tracking"):
         return "Follow play is off on the phone"
+    problem = report.get("detector_problem")
+    if problem:
+        return f"Analysis unavailable: {problem}"
     if run["uses_detector"]:
         wanted = run["before"]["detector"] if variant["detector"] is None else variant["detector"]
         active = report.get("detector")

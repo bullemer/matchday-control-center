@@ -42,13 +42,14 @@ def _phone_control(data):
     if stream not in ("stopped", "connecting", "live") or gimbal not in ("disconnected", "connecting", "ready") or type(tracking) is not bool:
         raise ValueError("Invalid phone control state")
     error = data.get("gimbal_error")
-    return {"session": session, "stream": stream, "gimbal": gimbal, "tracking": tracking,
+    return {"session": session, "touchline": str(data.get("app", "")).startswith("touchline "), "stream": stream, "gimbal": gimbal, "tracking": tracking,
             "gimbal_error": error[:120] if gimbal == "disconnected" and isinstance(error, str) else None}
 
 
 def _actions(control):
-    actions = ["start_stream" if control["stream"] == "stopped" else "stop_stream",
-               "connect_gimbal" if control["gimbal"] == "disconnected" else "disconnect_gimbal"]
+    actions = ["start_stream" if control["stream"] == "stopped" else "stop_stream"]
+    if not control.get("touchline"):
+        actions.append("connect_gimbal" if control["gimbal"] == "disconnected" else "disconnect_gimbal")
     if control["gimbal"] == "ready":
         actions.append("stop_tracking" if control["tracking"] else "start_tracking")
     return actions
@@ -216,8 +217,10 @@ def clean_report(data):
     for key in ("tuning_active", "quality"):  # Touchline: applied values, picture-follows-play numbers
         report[key] = _named_numbers(data[key], key) if data.get(key) is not None else None
     # Touchline: the detection model in use, why a chosen one failed, and the models on the phone.
-    for key, limit in (("detector", 64), ("detector_problem", 160)):
+    for key, limit in (("detector", 64), ("detector_problem", 160), ("stream_problem", 160)):
         text = data.get(key)
+        if key.endswith("_problem") and isinstance(text, str):
+            text = " ".join("".join(ch if ch.isprintable() else " " for ch in text).split())
         report[key] = text[:limit] if isinstance(text, str) and text.isprintable() else None
     models = data.get("models")
     report["models"] = ([m for m in models[:16] if isinstance(m, str) and _MODEL_NAME.fullmatch(m)]
@@ -407,12 +410,12 @@ def _angle(value, low, high):
     return number if math.isfinite(number) and low <= number <= high else None
 
 
-def store_still(cam, jpeg, heading=None, fov=None):
+def store_still(cam, jpeg, heading=None, fov=None, mount=None):
     if not isinstance(jpeg, bytes) or not jpeg.startswith(b"\xff\xd8") or len(jpeg) > STILL_MAX:
         raise ValueError("A JPEG picture of at most 400 kB is required")
     with _lock:
         _stills[cam] = {"jpeg": jpeg, "at": time.time(), "heading": _angle(heading, -360, 360),
-                        "fov": _angle(fov, 10, 170)}
+                        "fov": _angle(fov, 10, 170), "mount": _angle(mount, 1, 999_999_999)}
 
 
 def get_still(cam):

@@ -61,6 +61,13 @@ class FollowExperimentTests(unittest.TestCase):
         self.assertEqual(fe.status('cam1', now=10)['rated'], 0)
         self.assertTrue(fe.status('cam1', now=10)['settling'])
 
+    def test_failed_frames_cannot_score_the_selected_model(self):
+        variants = [{'label': 'A', 'detector': 'a'}, {'label': 'B', 'detector': 'b'}]
+        fe.start('cam1', variants, 60, now=0)
+        report = dict(phone('a'), detector_problem='Unsupported output')
+        self.run_block(0, report, 100)
+        self.assertEqual(fe.status('cam1', now=59)['rated'], 0)
+
     def test_tuning_variants_and_stop_puts_everything_back(self):
         cc.set_tuning('cam1', {'follow_gain': 40, 'analysis_hz': 5})
         cc.set_detector('cam1', 'a')
