@@ -6,6 +6,16 @@ Facebook, Twitch and any other RTMP server at the same time, records and replays
 
 **Companion phone app:** [Chamelcon](https://github.com/bullemer/chamelcon) (Android) turns an XbotGo Chameleon gimbal or an XbotGo Falcon into a camera for this dashboard. It sends over SRT into a camera slot, reports battery and temperature, and takes tally, zoom and start/stop from here.
 
+<p align="center">
+  <img src="docs/screenshots/multiview.png" width="49%" alt="Main tab: program picture, output as viewers see it, and the six camera slots">
+  <img src="docs/screenshots/cameras.png" width="49%" alt="Cams tab: four match cameras and two reporting cameras with their SRT links">
+</p>
+<p align="center">
+  <img src="docs/screenshots/scoreboard.png" width="49%" alt="Scoreboard and match clock with the live overlay preview">
+  <img src="docs/screenshots/recordings.png" width="49%" alt="Recordings tab: matches with highlights, clips and downloads">
+</p>
+<p align="center"><sub>Screenshots show demo data without cameras connected.</sub></p>
+
 ## Control a Chameleon gimbal camera
 
 In **Cams**, select **Tracking (XbotGo, gimbal)** for the camera. On the phone, open [Chamelcon](https://github.com/bullemer/chamelcon) (called Chameleon Stream before 0.17.0), select **Gimbal** and **SRT**, enter the laptop address and matching camera slot, and tap **Save SRT settings**. Enable **Follow dashboard settings**. The camera card now shows controls for the phone stream, the Bluetooth gimbal connection and tracking. Connect the gimbal before starting tracking. Keep the app open on the phone while waiting for a remote stream start.
