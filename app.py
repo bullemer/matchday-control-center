@@ -28,6 +28,8 @@ import camera_control
 import follow_experiment
 import follow_rating
 import media_engine
+import falcon_cameras
+import falcon_setup
 import settings_store
 import ai_director
 import discovery
@@ -277,7 +279,8 @@ def index():
     bitrates = {name: int(video[:-1]) + 128 for name, (_, _, video, _) in PROFILES.items()}
     return render_template("index.html", media_host=host, destinations=destinations, bitrates=bitrates,
                            camera_query=_camera_query(), cameras=get_cameras(),
-                           qualities=list(QUALITY_LABELS.items()), default_profile=settings_store.get("profile"))
+                           qualities=list(QUALITY_LABELS.items()), default_profile=settings_store.get("profile"),
+                           falcon_options=falcon_cameras.options())
 
 
 @app.route("/tally/<cam_id>")
@@ -772,6 +775,7 @@ def api_status():
         "storage_busy": recordings.storage_busy(),
         "camera_inputs": get_camera_inputs(),
         "camera_reports": camera_control.get_reports(),
+        "falcons": falcon_cameras.status(),
         "follow_ratings": follow_rating.summaries(),
         "follow_experiments": follow_experiment.statuses(),
         "director_suggestion": ai_director.suggestion(),
@@ -1311,6 +1315,72 @@ def api_camera_info(cam_id):
             fields[name] = data[name]
     ok, message = set_camera_info(cam_id, **fields)
     return jsonify(ok=ok, message=message, cameras=get_cameras()), 200 if ok else 400
+
+
+# --- XbotGo Falcon without a phone -----------------------------------
+
+@app.route("/api/falcon/find")
+@api_endpoint
+def api_falcon_find():
+    """Falcons on this computer's networks: id, address, firmware and the slot that uses each.
+    Takes a few seconds (every host with an open MQTT port is asked who it is)."""
+    problem = falcon_cameras.options()["problem"]
+    if problem:
+        return jsonify(ok=False, error=problem), 503
+    return jsonify(ok=True, falcons=falcon_cameras.find(fresh=True))
+
+
+@app.route("/api/cameras/<cam_id>/falcon", methods=["POST"])
+@api_endpoint
+def api_camera_falcon(cam_id):
+    """One of: {"id", "host"?, "quality"?} show this Falcon in the slot; {"remove": true} give
+    the slot back to a phone; {"quality": key} stream quality; {"mode": id} sport mode."""
+    if cam_id not in CAMERA_IDS:
+        return jsonify(ok=False, error=f"Unknown camera '{cam_id}'"), 404
+    data = request.get_json(force=True, silent=True) or {}
+    if data.get("remove") is True:
+        ok, message = falcon_cameras.remove(cam_id)
+    elif "id" in data:
+        ok, message = falcon_cameras.assign(cam_id, text_field(data, "id", 12), host=text_field(data, "host", 64),
+                                            quality=text_field(data, "quality", 12) or None, cameras=CAMERA_IDS)
+        if ok and cam_id not in REPORT_CAMERAS:
+            set_camera_info(cam_id, mount="tracking")  # a Falcon follows play (matters for automatic cutting)
+    elif "quality" in data:
+        ok, message = falcon_cameras.set_quality(cam_id, text_field(data, "quality", 12))
+    elif "mode" in data:
+        if type(data["mode"]) is not int or not 0 < data["mode"] < 1000:
+            raise ValueError("mode must be a sport mode number")
+        ok, message = falcon_cameras.set_mode(cam_id, data["mode"])
+    else:
+        raise ValueError("Nothing to change")
+    return jsonify(ok=ok, message=message, error=None if ok else message, cameras=get_cameras(),
+                   falcons=falcon_cameras.status()), 200 if ok else 400
+
+
+@app.route("/api/falcon/setup", methods=["GET", "POST"])
+@api_endpoint
+def api_falcon_setup():
+    """GET: Falcons that can be put onto a Wi-Fi (reachable on a network, or only their hotspot
+    in range) and the dashboard hotspot's name as a suggestion.
+    POST {"id", "route": "network"|"hotspot", "host"?, "ssid", "password"}: send that Wi-Fi to
+    the Falcon. Takes up to a minute (the Falcon answers after its attempt to join)."""
+    problem = falcon_cameras.options()["problem"]
+    if problem:
+        return jsonify(ok=False, error=problem), 503
+    if request.method == "GET":
+        hotspot = get_hotspot_config()
+        return jsonify(ok=True, falcons=falcon_setup.candidates(),
+                       suggestion={"ssid": hotspot["ssid"], "password": hotspot["password"]})
+    data = request.get_json(force=True, silent=True) or {}
+    fid, ssid = text_field(data, "id", 12), text_field(data, "ssid", 32)
+    password = data.get("password", "")
+    if not isinstance(password, str) or len(password) > 63:
+        raise ValueError("password must be text of at most 63 characters")
+    if text_field(data, "route", 10) == "hotspot":
+        ok, message = falcon_setup.over_hotspot(fid, ssid, password)
+    else:
+        ok, message = falcon_setup.over_network(fid, text_field(data, "host", 64), ssid, password)
+    return jsonify(ok=ok, message=message, error=None if ok else message), 200 if ok else 400
 
 
 # --- Audio source ------------------------------------------------------

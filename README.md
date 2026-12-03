@@ -4,7 +4,7 @@ A Linux dashboard for USB internet tethering, an application-owned Wi-Fi hotspot
 four match cameras and two reporting cameras, a live scoreboard, and a supervised encoder that streams to YouTube,
 Facebook, Twitch and any other RTMP server at the same time, records and replays.
 
-**Companion phone app:** [Chamelcon](https://github.com/bullemer/chamelcon) (Android) turns an XbotGo Chameleon gimbal or an XbotGo Falcon into a camera for this dashboard. It sends over SRT into a camera slot, reports battery and temperature, and takes tally, zoom and start/stop from here.
+**XbotGo cameras:** an XbotGo Falcon connects directly, without a phone (see [below](#use-an-xbotgo-falcon-as-a-camera)). The companion phone app [Chamelcon](https://github.com/bullemer/chamelcon) (Android) turns an XbotGo Chameleon gimbal into a camera for this dashboard. It sends over SRT into a camera slot, reports battery and temperature, and takes tally, zoom and start/stop from here.
 
 **Scoreboard:** [Score67](https://github.com/bullemer/score67-de) ([score67.de](https://score67.de)) is a live scoreboard for football, basketball and tennis that is controlled from a phone. Its OBS overlay can replace the built-in scoreboard on the video: see [Scoreboard sources](#scoreboard-sources).
 
@@ -24,7 +24,24 @@ In **Cams**, select **Tracking (XbotGo, gimbal)** for the camera. On the phone, 
 
 ## Use an XbotGo Falcon as a camera
 
-The Falcon films and tracks on its own. Chamelcon 0.17.0 or later on an Android phone takes its picture and forwards it unchanged over SRT. Put the Falcon and the phone on the same network as this laptop. In Chamelcon, choose **XbotGo Falcon**, tap **Connect**, and under **Setup** send to this laptop's address and a free camera slot. Then tap **Start sending** on the **Live** tab. The slot shows up here like any other SRT camera. Sport mode, pitch boundary and SD-card recording are set in Chamelcon; the dashboard does not control the Falcon.
+The Falcon films and tracks on its own. The dashboard can take its picture **directly, without a phone**: it asks the Falcon for its live stream and puts it into a camera slot unchanged (no re-encoding), where it behaves like any other camera.
+
+1. Put the Falcon on the same network as this laptop (see below) and close the XbotGo and Chamelcon apps: a Falcon serves one controller at a time.
+2. In **Cams**, press **🦅 Use an XbotGo Falcon (no phone)** on the slot. The dashboard searches its networks and lists the Falcons it finds (id, address, firmware). Nothing has to be typed: a Falcon identifies itself.
+3. Press **Use for this camera**. The picture appears within a few seconds. The slot's panel shows state, bitrate, battery, firmware and SD card, and lets you choose the **stream quality** (1080p 8 Mbit/s down to 360p; the Falcon encodes) and the **sport mode**.
+
+The assignment is saved. After a restart, a Wi-Fi dropout or switching the Falcon off and on, the dashboard finds it again and reconnects by itself, also when its address changed. While the Falcon does not send, the slot is offline like any camera that lost its connection. **📱 Use a phone for this camera instead** gives the slot back.
+
+**Getting the Falcon onto the network.** A new Falcon only has its own hotspot. **📶 Put a Falcon on a Wi-Fi …** (in the same dialog) sends it a Wi-Fi name and password:
+
+- A Falcon that is already reachable (home Wi-Fi, a router) gets the new network over that connection. This also works for the dashboard's own hotspot when the laptop has a second connection, for example a cable.
+- A Falcon on no network is reached through its own hotspot: the laptop's Wi-Fi joins it for a moment (the hotspot password is derived from the Falcon's name) and then returns to where it was. This needs the Wi-Fi adapter free, so not while it runs the dashboard's hotspot.
+
+The Falcon joins and saves a network only while that network is in range. With a single Wi-Fi adapter the laptop cannot run its hotspot and visit the Falcon's hotspot at once; in that case set the Falcon up once with [Chamelcon](https://github.com/bullemer/chamelcon) (**Setup → Add Wi-Fi network …**) while the dashboard's hotspot is on. After that the phone is not needed.
+
+SD-card recording and the pitch boundary are set in Chamelcon; the dashboard does not control them yet. The direct connection needs the SRT library (`libsrt`, installed with ffmpeg on most systems) and the Python package `paho-mqtt`; tested with Falcon firmware 6.2.1.
+
+**Through a phone instead.** Chamelcon 0.17.0 or later can also forward the Falcon's picture over SRT into a slot: choose **XbotGo Falcon** in the app, tap **Connect**, send to this laptop's address and a free camera slot under **Setup**, and tap **Start sending** on the **Live** tab.
 
 ## Requirements and first launch
 
@@ -32,6 +49,7 @@ The Falcon films and tracks on its own. Chamelcon 0.17.0 or later on an Android 
 - `ffmpeg` and `ffprobe`, with libx264, AAC, drawtext, RTSP, and RTMPS support.
 - NetworkManager / `nmcli`, an AP-capable Wi-Fi adapter, `iproute2`, and `ping`.
 - Optional: `pactl` / PipeWire-Pulse or ALSA `arecord` for microphone discovery.
+- Optional, for an XbotGo Falcon without a phone: `libsrt` (comes with ffmpeg on most systems).
 - Internet is needed for the initial Python dependency and MediaMTX installation.
   The checked-in dashboard CSS and subsequent launches work without a CDN.
 
@@ -435,6 +453,9 @@ failed actions use an error HTTP status and `{ "ok": false, ... }`.
 | GET | `/recordings/<id>/<file>` | Watch a recorded file; `?download=1` to download |
 | POST | `/api/switch/<cam_id>` | Select cam1…cam6; optional `source`: `manual` (default) or `auto` (auto-director: match cameras only, not within 10 s of a manual cut) |
 | POST | `/api/cameras/<cam_id>` | `label` (name), `position` (e.g. "Left goal"); saved in `data/cameras.json` |
+| GET | `/api/falcon/find` | XbotGo Falcons on the laptop's networks: id, address, firmware, slot in use |
+| POST | `/api/cameras/<cam>/falcon` | `{id, host?, quality?}` take a Falcon's picture directly into the slot; `{remove: true}`; `{quality}`; `{mode}` (sport mode) |
+| GET, POST | `/api/falcon/setup` | GET: Falcons that can be put onto a Wi-Fi; POST `{id, route: network\|hotspot, host?, ssid, password}` sends the network to the Falcon |
 | POST | `/api/layout` | `mode`: single/pip/split, `main`, `secondary`, `position`: top-left/top-right/bottom-left/bottom-right |
 | POST | `/api/audio/mute` | `muted`: true/false — master mute of every source, mixer kept |
 | POST | `/api/audio-source` | `mode`: `cam1`, `active`, or `usb:<device id>` |

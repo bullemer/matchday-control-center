@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from browser_overlay import FRAME_PATH, OverlayFeeder, ensure_frame
 import camera_control
+import falcon_cameras
 import recordings
 import settings_store
 
@@ -572,11 +573,19 @@ def get_cameras():
         info = _camera_info[c]
         size, fps, kbps = QUALITIES[info["quality"]]
         cams.append({"id": c, "role": camera_role(c), "key": str(i + 1), **info,
+                     "falcon": falcon_cameras.assigned(c),  # an XbotGo Falcon pulled directly, or None
                      "short": f"REP {REPORT_CAMERAS.index(c) + 1}" if c in REPORT_CAMERAS else f"CAM {c[3:]}",
                      "srt_port": SRT_PORT, "srt_stream_id": _srt_stream_id(c),
                      "recommended": {"size": size, "fps": fps, "kbps": kbps, "keyframe_s": 1,
                                      "label": QUALITY_LABELS[info["quality"]]}})
     return cams
+
+
+def _falcon_publish(cam):
+    """Where a Falcon's picture enters the media server: the slot's own SRT input, from this
+    computer (no camera password needed from here; the slot's SRT passphrase if it has one)."""
+    info = _camera_info.get(cam) or _default_camera(cam)
+    return "127.0.0.1", SRT_PORT, f"publish:{cam}", info["passphrase"] if info["encrypt"] else ""
 
 
 def quality_for(width, height, kbps):
@@ -2896,7 +2905,9 @@ def _supervise_once():
             logger.warning("MediaMTX is not running; restarting")
             start_mediamtx()
         if not get_mediamtx_running():
+            falcon_cameras.sync(False, _falcon_publish)
             return
+    falcon_cameras.sync(True, _falcon_publish)
     _supervise_relay(now)
     _supervise_meters(now)
 
@@ -3059,6 +3070,7 @@ def _supervise():
 def shutdown_all():
     global _mediamtx_proc
     _stop.set()
+    falcon_cameras.shutdown()
     for worker in (_thread, _encoder_thread, _monitor_thread):
         if worker and worker is not threading.current_thread():
             worker.join(timeout=20)

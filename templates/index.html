@@ -52,6 +52,8 @@
     .preview-offline { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; color: #94a3b8; font-size: .875rem; }
     .preview-offline[hidden] { display: none; }
     .phone-status.shown { display: flex; flex-wrap: wrap; }
+    /* A slot fed by an XbotGo Falcon needs no phone link, protocol or QR code. */
+    .has-falcon [data-phone-only] { display: none !important; }
     .overlay-switch { appearance: none; flex-shrink: 0; width: 36px; height: 22px;
       border-radius: 12px; background: #475569; position: relative; cursor: pointer; }
     .overlay-switch::before { content: ''; position: absolute; width: 16px; height: 16px;
@@ -688,7 +690,7 @@
             🔊 Sound while in picture
           </label>
           {% endif %}
-          <div class="grid grid-cols-2 gap-2 mb-2 text-xs">
+          <div data-phone-only class="grid grid-cols-2 gap-2 mb-2 text-xs">
             <div class="grid grid-cols-2 rounded-lg overflow-hidden border border-slate-600" role="group" aria-label="{{ cam.label }} protocol">
               {% for proto in ['rtmp', 'srt'] %}
               <button type="button" data-cam-protocol="{{ proto }}" data-cam="{{ cam.id }}" onclick="saveCameraInfo('{{ cam.id }}', 'protocol', '{{ proto }}')"
@@ -700,7 +702,7 @@
               {% for value, label in qualities %}<option value="{{ value }}" {{ 'selected' if value == cam.quality else '' }}>{{ label }}</option>{% endfor %}
             </select>
           </div>
-          <div data-srt-settings="{{ cam.id }}" class="hidden grid grid-cols-2 gap-2 mb-2 text-xs items-center">
+          <div data-phone-only data-srt-settings="{{ cam.id }}" class="hidden grid grid-cols-2 gap-2 mb-2 text-xs items-center">
             <label class="flex items-center gap-1 text-slate-300" title="SRT resends lost packets within this delay. More delay = steadier on bad Wi-Fi, but later picture.">
               Delay <input type="number" min="80" max="2000" step="20" data-cam-edit="latency_ms" data-cam="{{ cam.id }}" value="{{ cam.latency_ms }}"
                      onchange="saveCameraInfo('{{ cam.id }}', 'latency_ms', parseInt(this.value, 10))" class="dest-input text-xs py-1 w-20"> ms
@@ -710,8 +712,8 @@
                      onchange="saveCameraInfo('{{ cam.id }}', 'encrypt', this.checked)"> 🔒 Encrypt
             </label>
           </div>
-          <p class="text-xs text-slate-400 mb-1">Set in the app: <span data-cam-recommended="{{ cam.id }}"></span></p>
-          <code id="url-{{ cam.id }}" class="block text-xs text-brand-cyan bg-slate-800 rounded p-2 mb-2 break-all select-all">rtmp://{{ media_host }}:1935/{{ cam.id }}{{ camera_query }}</code>
+          <p data-phone-only class="text-xs text-slate-400 mb-1">Set in the app: <span data-cam-recommended="{{ cam.id }}"></span></p>
+          <code data-phone-only id="url-{{ cam.id }}" class="block text-xs text-brand-cyan bg-slate-800 rounded p-2 mb-2 break-all select-all">rtmp://{{ media_host }}:1935/{{ cam.id }}{{ camera_query }}</code>
           <p data-cam-input="{{ cam.id }}" class="text-xs text-slate-400 mb-3 min-h-[1rem]"></p>
           <div data-phone-box="{{ cam.id }}" class="phone-status hidden items-center justify-between gap-2 text-xs mb-3 -mt-2">
             <span data-phone-info class="w-full text-slate-300"></span>
@@ -746,7 +748,23 @@
             </label>
             <p data-lines-status class="text-xs text-slate-400 mt-1"></p>
           </div>
-          <div class="grid grid-cols-2 gap-2">
+          <div data-falcon-box="{{ cam.id }}" class="hidden mb-3 text-xs rounded-lg border border-cyan-800 bg-slate-800 p-2">
+            <p class="font-semibold text-white mb-1">🦅 XbotGo Falcon <span data-falcon-id class="font-mono text-slate-300"></span></p>
+            <p data-falcon-status aria-live="polite" class="text-slate-200 mb-1"></p>
+            <p data-falcon-detail class="text-slate-400 mb-2"></p>
+            <div class="grid grid-cols-2 gap-2 mb-2">
+              <select data-falcon-quality aria-label="{{ cam.label }} Falcon quality" title="What the Falcon sends. It encodes the picture itself; lower it on weak Wi-Fi."
+                      onchange="falconSet('{{ cam.id }}', {quality: this.value})" class="dest-input text-xs py-1"></select>
+              <select data-falcon-mode aria-label="{{ cam.label }} Falcon sport mode" title="How the Falcon follows play"
+                      onchange="falconSet('{{ cam.id }}', {mode: parseInt(this.value, 10)})" class="dest-input text-xs py-1"></select>
+            </div>
+            <button type="button" onclick="falconSet('{{ cam.id }}', {remove: true})"
+                    class="px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-white">📱 Use a phone for this camera instead</button>
+          </div>
+          <button type="button" data-phone-only onclick="openFalconPicker('{{ cam.id }}')"
+                  class="w-full mb-2 bg-slate-700 hover:bg-slate-600 text-white font-medium py-2 rounded-lg transition-colors text-xs"
+                  title="The dashboard takes the Falcon's picture itself: no phone needed">🦅 Use an XbotGo Falcon (no phone)</button>
+          <div data-phone-only class="grid grid-cols-2 gap-2">
             <button onclick="copyRtmp(cameraUrl('{{ cam.id }}'))"
                     class="w-full bg-slate-700 hover:bg-slate-600 text-white font-medium py-2 rounded-lg transition-colors text-xs flex items-center justify-center gap-1">
               📋 Copy link
@@ -1428,6 +1446,7 @@
           <summary class="text-sm font-semibold text-white cursor-pointer">🎥 How to: FoloCam and Osmo Pocket</summary>
           <div class="text-sm text-slate-300 mt-3 space-y-2">
             <p><b>FoloCam:</b> set it up and record in the FoloCam app as usual. Start its recording close to the dashboard recording and say the time or clap once in front of all cameras: that makes lining the files up easy later. After the match copy the video from the iPhone into the recording’s folder (the storage folder is shown in Settings).</p>
+            <p><b>XbotGo Falcon:</b> needs no phone. Press “🦅 Use an XbotGo Falcon (no phone)” on a slot: the dashboard finds Falcons on its network and takes the picture directly. A new Falcon first needs the Wi-Fi: “📶 Put a Falcon on a Wi-Fi …” in the same dialog. Close the XbotGo and Chamelcon apps: a Falcon serves one controller at a time.</p>
             <p><b>Osmo Pocket:</b> start a live stream to a custom RTMP address from the DJI app and enter the slot’s RTMP link (switch the slot’s protocol to RTMP first). Set the mount to Tracking so the AI Director does not expect a pitch map.</p>
           </div>
         </details>
@@ -1660,6 +1679,34 @@
         <button id="clock-editor-apply" class="flex-1 bg-brand-blue text-white font-semibold rounded-lg py-3">Apply time</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="falcon-dialog" aria-labelledby="falcon-dialog-title">
+    <div class="space-y-3 text-sm">
+      <div class="flex items-center justify-between border-b border-slate-700 pb-2">
+        <h2 id="falcon-dialog-title" class="text-base font-bold">🦅 XbotGo Falcon without a phone</h2>
+        <button type="button" onclick="document.getElementById('falcon-dialog').close()"
+                class="text-slate-400 hover:text-white text-lg font-bold px-2 py-1">✕</button>
+      </div>
+      <p class="text-xs text-slate-300">The Falcon films and follows play on its own. The dashboard takes its picture directly into
+        <b id="falcon-dialog-cam"></b>. The Falcon must be on the same network as this computer, and the XbotGo and Chamelcon apps must not be connected to it.</p>
+      <p id="falcon-find-status" aria-live="polite" class="text-xs text-slate-400"></p>
+      <div id="falcon-find-list" class="space-y-2"></div>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" onclick="findFalcons()" class="px-3 py-1.5 rounded bg-slate-700 hover:bg-slate-600 text-xs text-white">🔄 Search again</button>
+        <button type="button" onclick="openFalconSetup()" class="px-3 py-1.5 rounded bg-slate-700 hover:bg-slate-600 text-xs text-white">📶 Put a Falcon on a Wi-Fi …</button>
+      </div>
+      <div id="falcon-setup" class="hidden space-y-2 border-t border-slate-700 pt-3">
+        <p class="text-xs text-slate-300"><b>Put a Falcon on a Wi-Fi.</b> The Falcon joins a network only while that network is in range of it.
+          A Falcon that is on no network yet is reached through its own hotspot: this computer's Wi-Fi joins it for a moment and then returns
+          (not possible while the Wi-Fi runs the dashboard's hotspot).</p>
+        <select id="falcon-setup-which" aria-label="Falcon to set up" class="dest-input text-xs py-1 w-full"></select>
+        <input id="falcon-setup-ssid" maxlength="32" placeholder="Wi-Fi name" aria-label="Wi-Fi name for the Falcon" class="dest-input text-xs w-full">
+        <input id="falcon-setup-password" maxlength="63" placeholder="Wi-Fi password" aria-label="Wi-Fi password for the Falcon" autocomplete="off" class="dest-input text-xs w-full">
+        <button type="button" id="falcon-setup-send" onclick="sendFalconSetup()" class="px-3 py-1.5 rounded bg-brand-blue hover:bg-blue-600 text-xs text-white font-semibold">Send to the Falcon</button>
+        <p id="falcon-setup-status" aria-live="polite" class="text-xs text-slate-300"></p>
+      </div>
+    </div>
   </dialog>
 
   <dialog id="qr-dialog" aria-labelledby="qr-modal-title">
@@ -3527,6 +3574,121 @@
       else showToast(data.error || data.message || 'Could not save camera', 'error');
     }
 
+    // ──────────────────────── XbotGo Falcon without a phone ────────────────────────
+    const FALCON = {{ falcon_options|tojson }};
+    const falcon = {cam: null, status: {}, setup: []};
+    const FALCON_STATES = {off: 'Waiting for the media server', searching: '🔎 Searching', connecting: '⏳ Connecting',
+                           waiting: '⏳ Waiting for the picture', live: '🟢 Live', error: '⚠️ Problem'};
+
+    function renderFalcons(falcons) {
+      falcon.status = falcons || {};
+      for (const cam of CAMERA_IDS) {
+        const card = document.querySelector(`[data-camera-card="${cam}"]`);
+        const box = document.querySelector(`[data-falcon-box="${cam}"]`);
+        if (!card || !box) continue;
+        const f = falcon.status[cam];
+        card.classList.toggle('has-falcon', !!f);
+        box.classList.toggle('hidden', !f);
+        if (!f) continue;
+        box.querySelector('[data-falcon-id]').textContent = f.id;
+        const live = f.state === 'live' && f.kbps ? ` · ${(f.kbps / 1000).toFixed(1)} Mbit/s · ${f.fps} fps` : '';
+        box.querySelector('[data-falcon-status]').textContent = (FALCON_STATES[f.state] || f.state) + live + (f.text ? ' — ' + f.text : '');
+        const detail = [];
+        if (f.battery) detail.push(`🔋 ${f.battery.percent}%${f.battery.charging ? ' (charging)' : ''}`);
+        if (f.firmware) detail.push('firmware ' + f.firmware);
+        if (f.host) detail.push(f.host);
+        if (f.sd === false) detail.push('no SD card');
+        if (f.record && f.record.state !== 'idle') detail.push('SD card: ' + f.record.state);
+        if (f.dropped) detail.push(`${f.dropped} packets not delivered`);
+        box.querySelector('[data-falcon-detail]').textContent = detail.join(' · ');
+        const quality = box.querySelector('[data-falcon-quality]');
+        if (!quality.options.length) quality.innerHTML = FALCON.qualities.map(([key, label]) => `<option value="${esc(key)}">${esc(label)}</option>`).join('');
+        if (document.activeElement !== quality) quality.value = f.quality;
+        const mode = box.querySelector('[data-falcon-mode]');
+        const modes = (f.modes || []).join(',');
+        if (mode.dataset.modes !== modes) {
+          mode.dataset.modes = modes;
+          mode.innerHTML = '<option value="0" disabled>Sport mode: none selected</option>' +
+            (f.modes || []).map(id => `<option value="${id}">${esc(FALCON.modes[id] || 'Mode ' + id)}</option>`).join('');
+        }
+        mode.disabled = !(f.modes || []).length;
+        if (document.activeElement !== mode && f.mode !== undefined) mode.value = String(f.mode);
+      }
+    }
+
+    async function falconSet(cam, change) {
+      const {ok, data} = await apiRequest(`/api/cameras/${cam}/falcon`, change);
+      if (data.falcons) renderFalcons(data.falcons);
+      if (data.cameras) renderCameraNames(data.cameras);
+      showToast(data.message || data.error || (ok ? 'Done' : 'Error'), ok ? 'success' : 'error');
+      return ok;
+    }
+
+    function openFalconPicker(cam) {
+      falcon.cam = cam;
+      document.getElementById('falcon-dialog-cam').textContent = camInfo(cam).label;
+      document.getElementById('falcon-setup').classList.add('hidden');
+      document.getElementById('falcon-dialog').showModal();
+      findFalcons();
+    }
+
+    async function findFalcons() {
+      const status = document.getElementById('falcon-find-status');
+      const list = document.getElementById('falcon-find-list');
+      if (FALCON.problem) { status.textContent = FALCON.problem; list.innerHTML = ''; return; }
+      status.textContent = 'Searching this computer’s networks …';
+      list.innerHTML = '';
+      const data = await apiGet('/api/falcon/find');
+      if (!data || !data.ok) { status.textContent = (data && data.error) || 'The search failed'; return; }
+      status.textContent = data.falcons.length ? '' :
+        'No Falcon found. Is it switched on and on this network? A new Falcon first needs the Wi-Fi: “Put a Falcon on a Wi-Fi”.';
+      list.innerHTML = data.falcons.map(f => `
+        <div class="flex items-center justify-between gap-2 bg-slate-900 rounded p-2 text-xs">
+          <span><b class="font-mono">${esc(f.id)}</b> · ${esc(f.host)} · firmware ${esc(f.firmware)}${f.camera ? ' · now on ' + esc(camInfo(f.camera).label) : ''}</span>
+          <button type="button" class="px-2 py-1 rounded bg-brand-blue hover:bg-blue-600 text-white font-semibold shrink-0"
+                  onclick="useFalcon('${esc(f.id)}', '${esc(f.host)}')">Use for this camera</button>
+        </div>`).join('');
+    }
+
+    async function useFalcon(id, host) {
+      if (await falconSet(falcon.cam, {id, host})) document.getElementById('falcon-dialog').close();
+    }
+
+    async function openFalconSetup() {
+      const box = document.getElementById('falcon-setup');
+      const status = document.getElementById('falcon-setup-status');
+      const which = document.getElementById('falcon-setup-which');
+      box.classList.remove('hidden');
+      status.textContent = 'Looking for Falcons on the network and for Falcon hotspots in range …';
+      which.innerHTML = '';
+      const data = await apiGet('/api/falcon/setup');
+      if (!data || !data.ok) { status.textContent = (data && data.error) || 'The search failed'; return; }
+      falcon.setup = data.falcons;
+      which.innerHTML = data.falcons.map((f, i) =>
+        `<option value="${i}">${esc(f.id)} — ${f.route === 'network' ? 'reachable at ' + esc(f.host) : 'through its own hotspot'}</option>`).join('');
+      const ssid = document.getElementById('falcon-setup-ssid'), password = document.getElementById('falcon-setup-password');
+      if (!ssid.value) { ssid.value = data.suggestion.ssid || ''; password.value = data.suggestion.password || ''; }
+      status.textContent = data.falcons.length ? '' : 'No Falcon found: switch it on and bring it close to this computer.';
+    }
+
+    async function sendFalconSetup() {
+      const f = falcon.setup[parseInt(document.getElementById('falcon-setup-which').value, 10)];
+      const status = document.getElementById('falcon-setup-status');
+      const button = document.getElementById('falcon-setup-send');
+      if (!f) { status.textContent = 'Choose a Falcon first'; return; }
+      button.disabled = true;
+      status.textContent = f.route === 'hotspot'
+        ? 'Joining the Falcon’s hotspot, sending the Wi-Fi, returning … (up to a minute; this computer’s Wi-Fi is away meanwhile)'
+        : 'Sending the Wi-Fi to the Falcon … (it answers after trying to join, up to half a minute)';
+      const res = await fetch('/api/falcon/setup', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        signal: AbortSignal.timeout(120000),
+        body: JSON.stringify({id: f.id, route: f.route, host: f.host, ssid: document.getElementById('falcon-setup-ssid').value.trim(),
+                              password: document.getElementById('falcon-setup-password').value})}).then(r => r.json()).catch(() => null);
+      button.disabled = false;
+      status.textContent = res ? (res.message || res.error || 'Done') : 'No answer from the dashboard';
+      if (res && res.ok) findFalcons();
+    }
+
     function recordingCard(rec) {
       const [chipText, chipClass] = recordingChips[rec.state] || [rec.state, 'chip chip-slate'];
       const exporting = rec.export?.state === 'running';
@@ -4740,6 +4902,7 @@
       followRatings = data.follow_ratings || {};
       followExperiments = data.follow_experiments || {};
       renderCameraReports(data.camera_reports || {});
+      renderFalcons(data.falcons || {});
       state.suggestion = data.director_suggestion || null;
       renderSuggestion();
       CAMERA_IDS.forEach(c => {
