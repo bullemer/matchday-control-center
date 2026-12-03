@@ -28,14 +28,16 @@ FORMAT_H264 = 100
 CONNECT_PAYLOAD = b"\x08\x01"
 
 # Quality choices: each is a ladder (width, height, fps, bit/s). The Falcon uses the first
-# level and may step down the list when the link to us is weak. Same ladders as Chamelcon.
+# level and may step down the list when the link to us is weak. One resolution per ladder:
+# a step to another resolution is a new picture format, which takes the slot off air for a
+# moment (see Output); a step in bit rate alone is not seen by anyone.
 QUALITIES = {
-    "1080p-8": [(1920, 1080, 30, 8_000_000), (1920, 1080, 30, 6_000_000), (1280, 720, 30, 3_000_000)],
-    "1080p-6": [(1920, 1080, 30, 6_000_000), (1920, 1080, 30, 4_000_000), (1280, 720, 30, 2_000_000)],
-    "1080p-4": [(1920, 1080, 30, 4_000_000), (1280, 720, 30, 3_000_000), (1280, 720, 30, 2_000_000)],
+    "1080p-8": [(1920, 1080, 30, 8_000_000), (1920, 1080, 30, 6_000_000), (1920, 1080, 30, 4_000_000), (1920, 1080, 30, 3_000_000)],
+    "1080p-6": [(1920, 1080, 30, 6_000_000), (1920, 1080, 30, 4_000_000), (1920, 1080, 30, 3_000_000)],
+    "1080p-4": [(1920, 1080, 30, 4_000_000), (1920, 1080, 30, 3_000_000), (1920, 1080, 30, 2_000_000)],
     "720p-4": [(1280, 720, 30, 4_000_000), (1280, 720, 30, 3_000_000), (1280, 720, 30, 2_000_000)],
-    "720p-3": [(1280, 720, 30, 3_000_000), (1280, 720, 30, 2_000_000), (1280, 720, 30, 1_333_333), (640, 360, 30, 888_888)],
-    "720p-2": [(1280, 720, 30, 2_000_000), (1280, 720, 30, 1_333_333), (640, 360, 30, 888_888)],
+    "720p-3": [(1280, 720, 30, 3_000_000), (1280, 720, 30, 2_000_000), (1280, 720, 30, 1_333_333)],
+    "720p-2": [(1280, 720, 30, 2_000_000), (1280, 720, 30, 1_333_333), (1280, 720, 30, 1_000_000)],
     "360p-1": [(640, 360, 30, 1_000_000), (640, 360, 30, 700_000)],
 }
 DEFAULT_QUALITY = "1080p-6"
@@ -243,9 +245,14 @@ class Depay:
             self._audio(packet, off, end, ts)
 
     def flush(self):
-        """Emit the frame being assembled (call when the stream ends)."""
+        """Emit the frame being assembled (the next frame has begun, or a capture ended)."""
         if self._frame_ts >= 0 and self._frame:
             self._emit(bytes(self._frame), self._frame_ts)
+        self.reset()
+
+    def reset(self):
+        """Forget the frame being assembled: a stream that is stopped ends in the middle of a
+        frame, and half a frame is a decoding error for every reader."""
         self._frame = bytearray()
         self._frame_ts = -1
 
@@ -504,3 +511,58 @@ class TsMuxer:
             return
         frame = adts_header(len(aac), sample_rate, channels) + aac
         self._write(self._pes(self.AUDIO_PID, 0xC0, self._clock(pts_us), frame))
+
+
+class Output:
+    """The camera slot's input on the media server: MPEG-TS written to whatever open() returns
+    (an object with write(bytes), alive(), close() and a dropped counter).
+
+    A new picture format (another resolution: the quality was changed, or the Falcon stepped
+    down its ladder) starts a new publication. Readers then see a camera that reconnected,
+    which all of them handle. A stream that changes size under them is not handled: the
+    program relay lost its sound for ten seconds and was replaced (measured on air), and a
+    camera's own recording became one file with two picture sizes.
+    """
+
+    def __init__(self, open_writer):
+        self._open = open_writer
+        self._writer = self._mux = self._sps = None
+        self._need_key = False
+        self.dropped = 0        # chunks the media server did not take, over all publications
+        self.publications = 0
+
+    def alive(self):
+        """False once the media server closed the input (nothing published yet counts as alive)."""
+        return self._writer is None or self._writer.alive()
+
+    def resync(self):
+        """The Falcon starts its stream again: pictures before its next key frame build on
+        frames nobody received, so they are left out."""
+        self._need_key = True
+
+    def video(self, nals, key_frame, pts_us, sps, pps):
+        if self._need_key and not key_frame:
+            return
+        self._need_key = False
+        if key_frame and sps and pps and (self._writer is None or sps != self._sps):
+            self.close()
+            self._writer = self._open()
+            self._mux = TsMuxer(self._writer.write)
+            self._sps = sps
+            self.publications += 1
+        if self._mux:
+            self._mux.video(nals, key_frame, pts_us, sps, pps)
+
+    def audio(self, aac, pts_us, sample_rate, channels):
+        if self._mux:
+            self._mux.audio(aac, pts_us, sample_rate, channels)
+
+    def close(self):
+        """End the publication (the slot goes offline); the next key frame starts a new one."""
+        writer, self._writer, self._mux, self._sps = self._writer, None, None, None
+        if writer:
+            self.dropped += writer.dropped
+            writer.close()
+
+    def dropped_now(self):
+        return self.dropped + (self._writer.dropped if self._writer else 0)

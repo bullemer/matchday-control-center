@@ -70,8 +70,16 @@ class StatusTests(unittest.TestCase):
         captured = bytes.fromhex("08d20910d30918d409220c3139322e3136382e352e39382a0f086410800a18d005201e28c08db701"
                                  "2a0e086410800a18d005201e2880897a2a0e086410800a18d005201e28d5b0512a0e086410800518e802201e28b8a036"
                                  "30d8dc03")
-        ours = falcon.pull_stream_params(["192.168.5.98"], 61016, falcon.QUALITIES["720p-3"])
-        self.assertEqual(ours, captured)
+        app_ladder = [(1280, 720, 30, 3_000_000), (1280, 720, 30, 2_000_000), (1280, 720, 30, 1_333_333),
+                      (640, 360, 30, 888_888)]
+        self.assertEqual(falcon.pull_stream_params(["192.168.5.98"], 61016, app_ladder), captured)
+
+    def test_a_quality_never_changes_resolution_by_itself(self):
+        # A step to another resolution takes the slot off air for a moment (see falcon.Output).
+        for key, ladder in falcon.QUALITIES.items():
+            self.assertEqual(len({(w, h) for w, h, _, _ in ladder}), 1, key)
+            rates = [bps for _, _, _, bps in ladder]
+            self.assertEqual(rates, sorted(rates, reverse=True), key)
 
 
 class DepayTests(unittest.TestCase):
@@ -89,6 +97,14 @@ class DepayTests(unittest.TestCase):
         self.assertEqual((nals, key, pts), ([bytes((0x65, 0xB8, 0, 4, 0x11, 0x22))], True, 0))
         self.assertEqual((got_sps, got_pps), (sps, pps))
         self.assertEqual((c.video[1][1], c.video[1][2]), (False, 33_000))
+
+    def test_a_frame_cut_off_by_a_stop_is_dropped(self):
+        c = Collected()
+        c.depay.push(rtp(1234, 0, SC + bytes((0x65, 1, 2))))
+        c.depay.push(rtp(1234, 33, SC + bytes((0x41, 3))))   # closes frame 0; frame 33 is open
+        c.depay.reset()
+        c.depay.flush()
+        self.assertEqual([v[2] for v in c.video], [0])
 
     def test_two_audio_frames_per_packet(self):
         # header{payloadLength, timestamp µs}; firmware 6.2.1 packs two per RTP packet
@@ -183,3 +199,84 @@ class TsMuxerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeWriter:
+    def __init__(self):
+        self.data, self.closed, self.dropped, self.up = bytearray(), False, 0, True
+
+    def write(self, data):
+        self.data += data
+
+    def alive(self):
+        return self.up and not self.closed
+
+    def close(self):
+        self.closed = True
+
+
+class OutputTests(unittest.TestCase):
+    SPS_1080, SPS_720, PPS = bytes((0x67, 0x64, 0, 0x28)), bytes((0x67, 0x64, 0, 0x1F)), bytes((0x68, 0xEE))
+
+    def setUp(self):
+        self.writers = []
+        self.out = falcon.Output(lambda: self.writers.append(FakeWriter()) or self.writers[-1])
+
+    def key(self, pts, sps):
+        self.out.video([bytes((0x65, 1))], True, pts, sps, self.PPS)
+
+    def test_nothing_is_published_before_the_first_key_frame(self):
+        self.out.video([bytes((0x41, 1))], False, 0, None, None)
+        self.out.audio(b"\x21", 0, 48000, 2)
+        self.assertEqual(self.writers, [])
+        self.assertTrue(self.out.alive())
+        self.key(33_000, self.SPS_1080)
+        self.assertEqual(len(self.writers), 1)
+        self.assertTrue(self.writers[0].data)
+
+    def test_same_format_keeps_the_publication(self):
+        self.key(0, self.SPS_1080)
+        self.out.video([bytes((0x41, 1))], False, 33_000, self.SPS_1080, self.PPS)
+        self.key(1_000_000, self.SPS_1080)   # e.g. the stream was asked for again after a stall
+        self.assertEqual((len(self.writers), self.out.publications), (1, 1))
+        self.assertFalse(self.writers[0].closed)
+
+    def test_another_resolution_starts_a_new_publication(self):
+        self.key(0, self.SPS_1080)
+        self.out.video([bytes((0x41, 1))], False, 33_000, self.SPS_1080, self.PPS)
+        before = len(self.writers[0].data)
+        self.key(66_000, self.SPS_720)
+        self.assertEqual(len(self.writers), 2)
+        self.assertTrue(self.writers[0].closed)
+        self.assertEqual(len(self.writers[0].data), before)     # nothing of the new format in the old one
+        self.assertEqual(self.writers[1].data[0], 0x47)
+        self.assertIn(self.SPS_720, bytes(self.writers[1].data))
+
+    def test_close_takes_the_slot_offline_until_the_next_key_frame(self):
+        self.key(0, self.SPS_1080)
+        self.writers[0].dropped = 3
+        self.out.close()
+        self.assertTrue(self.writers[0].closed)
+        self.out.video([bytes((0x41, 1))], False, 33_000, self.SPS_1080, self.PPS)
+        self.out.audio(b"\x21", 40_000, 48000, 2)
+        self.assertEqual(len(self.writers), 1)                   # waits for a key frame
+        self.key(66_000, self.SPS_1080)
+        self.assertEqual(len(self.writers), 2)
+        self.writers[1].dropped = 2
+        self.assertEqual(self.out.dropped_now(), 5)
+
+    def test_after_a_restart_pictures_wait_for_the_key_frame(self):
+        self.key(0, self.SPS_1080)
+        size = len(self.writers[0].data)
+        self.out.resync()
+        self.out.video([bytes((0x41, 1))], False, 33_000, self.SPS_1080, self.PPS)
+        self.assertEqual(len(self.writers[0].data), size)
+        self.key(66_000, self.SPS_1080)
+        self.out.video([bytes((0x41, 1))], False, 99_000, self.SPS_1080, self.PPS)
+        self.assertGreater(len(self.writers[0].data), size)
+        self.assertEqual(len(self.writers), 1)
+
+    def test_reports_an_input_the_media_server_closed(self):
+        self.key(0, self.SPS_1080)
+        self.writers[0].up = False
+        self.assertFalse(self.out.alive())

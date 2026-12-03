@@ -30,6 +30,8 @@ The Falcon films and tracks on its own. The dashboard can take its picture **dir
 2. In **Cams**, press **🦅 Use an XbotGo Falcon (no phone)** on the slot. The dashboard searches its networks and lists the Falcons it finds (id, address, firmware). Nothing has to be typed: a Falcon identifies itself.
 3. Press **Use for this camera**. The picture appears within a few seconds. The slot's panel shows state, bitrate, battery, firmware and SD card, and lets you choose the **stream quality** (1080p 8 Mbit/s down to 360p; the Falcon encodes) and the **sport mode**.
 
+   Changing between bit rates of one resolution is not noticed by anyone. Changing the **resolution** (1080p, 720p, 360p) reconnects the slot: about three seconds without a picture, like a camera that dropped off the Wi-Fi. While the Falcon is on air, cut to another camera first. Every quality choice keeps one resolution, so on a weak link the Falcon can only lower its bit rate by itself.
+
 The assignment is saved. After a restart, a Wi-Fi dropout or switching the Falcon off and on, the dashboard finds it again and reconnects by itself, also when its address changed. While the Falcon does not send, the slot is offline like any camera that lost its connection. **📱 Use a phone for this camera instead** gives the slot back.
 
 **Getting the Falcon onto the network.** A new Falcon only has its own hotspot. **📶 Put a Falcon on a Wi-Fi …** (in the same dialog) sends it a Wi-Fi name and password:

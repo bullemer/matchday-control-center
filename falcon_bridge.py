@@ -416,7 +416,7 @@ class FalconCamera:
         self._threads.append(keeper)
 
         timeline = falcon.Timeline()
-        writer = mux = None
+        output = self._proc = falcon.Output(lambda: Publisher(*self._publish))
         misses = 0
         buffer = ctypes.create_string_buffer(4096)
         while self._running and link.connected:
@@ -428,23 +428,19 @@ class FalconCamera:
             if peer is None:
                 # Not coming (yet): the slot goes offline instead of holding a frozen picture,
                 # and the Falcon is asked again.
-                if writer:
-                    writer.close()
-                    writer = self._proc = None
-                    self._set(kbps=0, fps=0)
+                output.close()
+                self._set(kbps=0, fps=0)
                 misses += 1
                 if misses >= self.MAX_MISSES:
                     self._set(state="connecting", text="The Falcon stopped sending, connecting again …")
                     return
                 continue
             misses = 0
-            if writer is None or not writer.alive():
-                if writer:
-                    writer.close()
-                writer = self._proc = Publisher(*self._publish)
-                mux = falcon.TsMuxer(writer.write)
-            depay = falcon.Depay(lambda n, k, t, s, p, m=mux: m.video(n, k, timeline.map(t), s, p),
-                                 lambda a, t, r, c, m=mux: m.audio(a, timeline.map(t), r, c))
+            if not output.alive():
+                output.close()
+            output.resync()
+            depay = falcon.Depay(lambda n, k, t, s, p: output.video(n, k, timeline.map(t), s, p),
+                                 lambda a, t, r, c: output.audio(a, timeline.map(t), r, c))
             self._set(state="live", text="")
             self._rate = (0, time.monotonic(), 0, 0)
             try:
@@ -453,11 +449,11 @@ class FalconCamera:
                     if packet is None:
                         break  # stalled for STALL_S or closed
                     depay.push(packet)
-                    self._measure(depay, writer)
-                    if not writer.alive():
+                    self._measure(depay, output)
+                    if not output.alive():
                         raise OSError("the media server closed the camera's input")
             finally:
-                depay.flush()
+                depay.reset()  # the last frame is cut off by the stop
                 listener.close_peer(peer)
                 self._peer = None
                 link.publish(self._cap("_stopPushStream"))
@@ -465,14 +461,14 @@ class FalconCamera:
         if self._running and not link.connected:
             self._set(state="connecting", text="Connection to the Falcon lost, reconnecting …")
 
-    def _measure(self, depay, writer):
+    def _measure(self, depay, output):
         now = time.monotonic()
         last_bytes, last_time, last_frames, _ = self._rate
         if now - last_time >= 2:
             self._rate = (depay.bytes_in, now, depay.video_frames, 0)
             self._set(kbps=round((depay.bytes_in - last_bytes) * 8 / (now - last_time) / 1000),
                       fps=round((depay.video_frames - last_frames) / (now - last_time)),
-                      dropped=writer.dropped)
+                      dropped=output.dropped_now())
 
     def _keep_alive(self, link):
         n = 0
