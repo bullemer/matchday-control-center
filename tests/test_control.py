@@ -938,6 +938,11 @@ class MediaTests(unittest.TestCase):
             self.assertIn('scale=1920:1080',vf); self.assertNotIn('textfile=',vf)
             self.assertEqual((enc[enc.index('-b:v')+1],enc[enc.index('-bufsize')+1]),('6000k','12000k'))
             self.assertEqual(enc[-1], m.RTSP_BASE+'/final')  # YouTube and the recorder copy this
+            # The program is read over RTMP: over RTSP its clock jumped whenever the relay or the
+            # stand-by card took over, and the output paused longer with every lost camera.
+            self.assertEqual(enc[enc.index('-i')+1], m.RTMP_BASE+'/program')
+            self.assertNotIn('-rtsp_transport', enc[:enc.index('-i')])
+            self.assertGreaterEqual(int(enc[enc.index('-rw_timeout')+1]), 10_000_000)  # outlasts a lost camera
 
     def test_hardware_encoder_command_and_software_default(self):
         with patch.object(m,'Process') as proc,patch.object(m,'ensure_frame'),patch.object(m,'_encoder_proc',None),patch.object(m,'_encoder_hw',False):

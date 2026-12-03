@@ -159,7 +159,7 @@ PROFILES = {"1080p": (1920, 1080, "6000k", "8000k"),
 # leads the group: it terminates the child when its stdin pipe from the app closes (the app
 # exited, however it died), and the child gets SIGKILL if the wrapper itself dies.
 _WATCHDOG = r"""
-import ctypes, signal, subprocess, sys, threading
+import ctypes, os, signal, subprocess, sys, threading
 def setup():
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0)  # PR_SET_PDEATHSIG
@@ -173,7 +173,9 @@ def orphaned():
     except subprocess.TimeoutExpired:
         child.kill()
 threading.Thread(target=orphaned, daemon=True).start()
-sys.exit(child.wait())
+# Not sys.exit: the interpreter cannot shut down while that thread reads stdin and ends with a
+# fatal error whose text ("<no Python frame>") would replace the media process's own last line.
+os._exit(child.wait() & 0xFF)
 """
 
 
@@ -1293,6 +1295,31 @@ def _relay_ffmpeg():
 
 def _input(path):
     return ["-rtsp_transport", "tcp", "-timeout", "5000000", "-i", f"{RTSP_BASE}/{path}"]
+
+
+def _program_input():
+    """The encoder's input: the program feed, read over RTMP rather than RTSP.
+
+    The feed's publisher changes while the encoder reads it: the relay on a cut, MediaMTX's
+    stand-by card when the camera on air is lost. Over RTSP, ffmpeg times a stream with two
+    tracks by the sender reports, and after such a change these moved its clock by seconds
+    (measured: +7.8 s some seconds after a camera loss, back by 0.3 s later). The encoder then
+    repeated or dropped pictures to follow, sound and picture ran apart, and its output paused
+    longer with every loss (4, 4, 6, 9, 10 s) until it was restarted on the fifth. Over RTMP the
+    same feed has one continuous clock, and sound and picture leave the encoder as far apart
+    as they entered it (measured with a flash-and-beep camera: a constant 35 ms, where the
+    RTSP input added up to 550 ms that changed with the sender reports).
+    """
+    # 10 s: the feed is silent for some seconds between a lost camera and the stand-by card.
+    # reinit_filter 0: the stand-by card is 1280x720, so in a 1080p broadcast the feed changes
+    # size when the camera on air is lost and when it returns. ffmpeg would rebuild the filter
+    # graph each time, and the overlay source in it starts counting its pictures from zero
+    # again: it then has to catch up the whole broadcast so far, with the output paused
+    # meanwhile (measured: 0.055 s per second on air, so past the 15 s health limit after 4.5
+    # minutes, and never recoverable later in a match). The scale filter at the head of the
+    # graph takes pictures of another size as they come.
+    return ["-probesize", "1000000", "-analyzeduration", "1000000", "-rw_timeout", "10000000",
+            "-reinit_filter", "0", "-i", f"{RTMP_BASE}/program"]
 
 
 def _camera_input(path, audio_only=False):
@@ -2474,7 +2501,7 @@ def _launch_encoder():
         codec = ["-c:v", "libx264", "-threads:v", "6", "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p"]
     # A deep input queue: the reader must keep draining while the graph is busy.
     cmd = _ffmpeg() + (["-vaapi_device", _hw_device] if intel else []) + [
-        "-filter_complex_threads", "2", "-thread_queue_size", "1024"] + _input("program") + [
+        "-filter_complex_threads", "2", "-thread_queue_size", "1024"] + _program_input() + [
         "-filter_complex", vf, "-map", "[vout]", "-map", "0:a:0", *codec,
         "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", f"{int(bitrate[:-1]) * 2}k", "-g", "60",
         "-r", "30", "-c:a", "aac", "-b:a", "128k",
