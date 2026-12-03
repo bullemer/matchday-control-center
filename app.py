@@ -30,6 +30,7 @@ import follow_rating
 import media_engine
 import settings_store
 import ai_director
+import discovery
 
 from browser_overlay import BrowserOverlay, normalize_url
 
@@ -1887,6 +1888,7 @@ def shutdown():
         shutdown_all()
     ai_director.stop()
     browser_overlay.stop()
+    discovery.stop()
     _save_match()
 
 if __name__ == "__main__":
@@ -1902,4 +1904,6 @@ if __name__ == "__main__":
     signal.signal(signal.SIGINT, terminate)
     # Logging out closes the terminal: SIGHUP used to kill the app without saving anything.
     signal.signal(signal.SIGHUP, terminate)
+    # Camera phones find the dashboard by this announcement instead of a typed address.
+    discovery.start(5000)
     serve(app, host=os.environ.get("MCC_BIND", "0.0.0.0"), port=5000, threads=16)
