@@ -4,9 +4,15 @@ A Linux dashboard for USB internet tethering, an application-owned Wi-Fi hotspot
 four match cameras and two reporting cameras, a live scoreboard, and a supervised encoder that streams to YouTube,
 Facebook, Twitch and any other RTMP server at the same time, records and replays.
 
+**Companion phone app:** [Chamelcon](https://github.com/bullemer/chamelcon) (Android) turns an XbotGo Chameleon gimbal or an XbotGo Falcon into a camera for this dashboard. It sends over SRT into a camera slot, reports battery and temperature, and takes tally, zoom and start/stop from here.
+
 ## Control a Chameleon gimbal camera
 
-In **Cams**, select **Tracking (XbotGo, gimbal)** for the camera. On the phone, open Chameleon Stream 0.10.0 or later, select **Gimbal** and **SRT**, enter the laptop address and matching camera slot, and tap **Save SRT settings**. Enable **Follow dashboard settings**. The camera card now shows controls for the phone stream, the Bluetooth gimbal connection and tracking. Connect the gimbal before starting tracking. Keep the app open on the phone while waiting for a remote stream start.
+In **Cams**, select **Tracking (XbotGo, gimbal)** for the camera. On the phone, open [Chamelcon](https://github.com/bullemer/chamelcon) (called Chameleon Stream before 0.17.0), select **Gimbal** and **SRT**, enter the laptop address and matching camera slot, and tap **Save SRT settings**. Enable **Follow dashboard settings**. The camera card now shows controls for the phone stream, the Bluetooth gimbal connection and tracking. Connect the gimbal before starting tracking. Keep the app open on the phone while waiting for a remote stream start.
+
+## Use an XbotGo Falcon as a camera
+
+The Falcon films and tracks on its own. Chamelcon 0.17.0 or later on an Android phone takes its picture and forwards it unchanged over SRT. Put the Falcon and the phone on the same network as this laptop. In Chamelcon, choose **XbotGo Falcon**, tap **Connect**, and under **Setup** send to this laptop's address and a free camera slot. Then tap **Start sending** on the **Live** tab. The slot shows up here like any other SRT camera. Sport mode, pitch boundary and SD-card recording are set in Chamelcon; the dashboard does not control the Falcon.
 
 ## Requirements and first launch
 
