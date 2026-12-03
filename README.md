@@ -6,6 +6,8 @@ Facebook, Twitch and any other RTMP server at the same time, records and replays
 
 **Companion phone app:** [Chamelcon](https://github.com/bullemer/chamelcon) (Android) turns an XbotGo Chameleon gimbal or an XbotGo Falcon into a camera for this dashboard. It sends over SRT into a camera slot, reports battery and temperature, and takes tally, zoom and start/stop from here.
 
+**Scoreboard:** [Score67](https://github.com/bullemer/score67-de) ([score67.de](https://score67.de)) is a live scoreboard for football, basketball and tennis that is controlled from a phone. Its OBS overlay can replace the built-in scoreboard on the video: see [Scoreboard sources](#scoreboard-sources).
+
 <p align="center">
   <img src="docs/screenshots/multiview.png" width="49%" alt="Main tab: program picture, output as viewers see it, and the six camera slots">
   <img src="docs/screenshots/cameras.png" width="49%" alt="Cams tab: four match cameras and two reporting cameras with their SRT links">
@@ -376,7 +378,7 @@ without stopping the stream. Scores and clocks keep running while hidden.
 In Setup → Scoreboard & Match Clock, choose **Built-in scoreboard** or
 **Score67 OBS overlay**, then click **Apply scoreboard source**.
 
-For Score67, paste its “Copy OBS overlay link”, for example
+For [Score67](https://github.com/bullemer/score67-de), paste its “Copy OBS overlay link”, for example
 `https://score67.de/s/your-board/overlay`. Keep the `k` access key on private links.
 The viewer link is also accepted and converted to an overlay link. Position, view,
 language and delay options are preserved; `preview=1` is removed for transparency.
