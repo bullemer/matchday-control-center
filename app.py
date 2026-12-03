@@ -696,7 +696,7 @@ APP_MODES = {"fixed": "fixed", "tracking": "gimbal", "handheld": "reporter"}   #
 
 
 def phone_config(cam_id):
-    """What the dashboard's camera settings ask of a Chameleon Stream phone: app mode from
+    """What the dashboard's camera settings ask of a Chamelcon phone: app mode from
     the mount, resolution and bitrate from the quality, SRT latency. (Not the passphrase:
     the report endpoint needs no login.)"""
     cam = next(c for c in get_cameras() if c["id"] == cam_id)

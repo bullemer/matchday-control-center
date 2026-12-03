@@ -66,7 +66,7 @@ a.get_mediamtx_running=lambda: False
 a.generate_mediamtx_config=lambda: None
 a.get_camera_inputs=lambda: {'cam1':{'protocol':'srt','codec':'H265','width':1920,'height':1080,'kbps':5800,
                                      'loss_pct':0.4,'rtt_ms':9,'audio':True,'warning':''}}
-# cam1 is a Chameleon Stream phone that reports battery / temperature and allows remote zoom.
+# cam1 is a Chamelcon phone that reports battery / temperature and allows remote zoom.
 phone={'battery':64.0,'charging':False,'temp_c':38.0,'thermal':'none','headroom':None,'zoom':0.6,'zoom_min':0.6,
        'zoom_max':10.0,'remote_zoom':True,'mode':'fixed','app':'chameleon-stream test','age_s':1.0,'warning':'','zoom_target':None}
 zoom_calls=[]
