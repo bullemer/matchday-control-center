@@ -170,9 +170,11 @@ so try a real stream before relying on a slower laptop.
 Camera phones publish RTMP (port 1935) or SRT (UDP 8890) to `cam1`…`cam6`. A relay normalizes the
 selected camera to H.264 at the stream resolution and stereo 48 kHz AAC on `program`. MediaMTX 1.21.2's
 always-available program path supplies fallback video and silence when that publisher
-is absent. A separate encoder reads the continuous program over loopback RTSP,
+is absent. A separate encoder reads the continuous program over loopback RTMP,
 adds the scoreboard, and publishes the finished picture locally; each streaming
 destination and the recorder copy it from there.
+
+**Sound and picture.** A camera's sound and picture stay together through the whole chain: measured with a test camera that flashes and beeps at the same instant, the program, the outgoing stream, the recording and each camera's own recording are within about 30 ms of the camera itself, also after cuts and after a camera dropped out and returned. Three things matter for that, in case you change the pipeline: the dashboard reads cameras and its own finished picture over RTMP (H.264) or SRT (H.265), because ffmpeg places the two tracks of an RTSP feed apart; a relay starts a camera's sound and picture at the same instant (0.8 s after joining it); and what it publishes carries one AAC frame per packet. A cut takes about 2 s from the tap to the new picture, the same every time. Sound from a *different* source than the picture (a USB microphone, commentary from another camera) is not lined up automatically; a microphone has its own delay setting.
 
 ## Match cameras and reporting cameras
 
@@ -263,7 +265,7 @@ Upload is the limit: three platforms at 720p need about 12.4 Mbps of steady uplo
 - *NVIDIA GPU* (NVENC) — the camera relays (re-encoded at every cut) **and** the final
   picture on the NVIDIA GPU; cameras are also decoded on the GPU. Measured on this
   laptop (RTX 2000 Ada, two 1080p cameras, record-only): relay + encoder CPU at 1080p
-  141 % → 41 % of one core, at 720p 103 % → 63 %; cut time unchanged (~1.6 s).
+  141 % → 41 % of one core, at 720p 103 % → 63 %; cut time unchanged.
 
 The choice is tested when you pick it. Relays use it from the next cut, the final
 encoder from the next start. A failing hardware encoder falls back to software at once

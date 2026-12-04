@@ -883,7 +883,8 @@ class MediaTests(unittest.TestCase):
 
     def test_commentary_camera_is_fetched_audio_only(self):
         layout={'mode':'pip','main':'cam3','secondary':'cam5','position':'top-right'}
-        with patch.object(m,'_probe',return_value={'video','audio'}),patch.object(m,'_layout',layout):
+        # codecs unknown: the cameras are read over RTSP (see test_av_sync for the other readers)
+        with patch.object(m,'_probe',return_value={'video','audio'}),patch.object(m,'_layout',layout),patch.object(m,'_camera_tracks',{}):
             cmd, channels, *_ = m._relay_command('cam3',{'cam1':0.0})
         inputs=[i for i,x in enumerate(cmd) if x=='-i']
         cam1=next(i for i in inputs if cmd[i+1].endswith('/cam1'))
@@ -1043,7 +1044,7 @@ class MediaTests(unittest.TestCase):
 class LayoutTests(unittest.TestCase):
     def test_pip_reuses_secondary_for_audio(self):
         layout=dict(mode='pip',main='cam1',secondary='cam5',position='top-right')
-        with patch.object(m,'_layout',layout),patch.object(m,'_probe',return_value={'video','audio'}):
+        with patch.object(m,'_layout',layout),patch.object(m,'_probe',return_value={'video','audio'}),patch.object(m,'_camera_tracks',{}):
             cmd, channels, _, _, secondary, warning=m._relay_command('cam1',{'cam5':0.0})
         self.assertEqual(cmd.count(m.RTSP_BASE+'/cam5'),1)
         self.assertEqual(secondary,'cam5')
