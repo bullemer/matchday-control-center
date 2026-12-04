@@ -32,6 +32,7 @@ def run():
         Path(m.SCOREBOARD_PATH).write_text('TEST 0 - 0 TEST | 00:00')
         m.RTMP_BASE = 'rtmp://127.0.0.1:21935'
         m.RTSP_BASE = 'rtsp://127.0.0.1:28554'
+        m.SRT_PORT = 28890  # H.265 cameras are read over SRT
         m.MEDIAMTX_API = 'http://127.0.0.1:29997'
         m.YOUTUBE_RTMP_BASE = m.RTMP_BASE  # cam3 is a local test sink
         m.ZMQ_ADDRESS = 'tcp://127.0.0.1:28799'

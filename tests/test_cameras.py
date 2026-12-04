@@ -161,7 +161,7 @@ class IsoRecordingTests(EngineStateCase):
         m._supervise_iso(1.0)
         self.assertEqual(list(m._iso), ['cam5'])  # match cameras and offline cam6: no
         cmd = self.procs[0].cmd
-        self.assertIn(m.RTSP_BASE + '/cam5', cmd)
+        self.assertTrue(any(x.endswith('/cam5') or x.endswith('read:cam5&latency=20000') for x in cmd))  # by codec, see test_av_sync
         self.assertEqual(cmd[cmd.index('-c') + 1], 'copy')
         self.assertTrue(cmd[-1].endswith('/iso/cam5-01.ts'))
         m._supervise_iso(2.0)

@@ -42,7 +42,7 @@ class LiveCaptureEngineTests(EngineStateCase):
     def test_replay_records_the_live_camera_it_covers(self):
         self.assertTrue(m.play_replay(10)[0])
         cmd = self.process.call_args.args[0]
-        self.assertIn(m.RTSP_BASE + '/cam2', cmd)
+        self.assertTrue(any(x.endswith('/cam2') or x.endswith('read:cam2&latency=20000') for x in cmd))  # by codec, see test_av_sync
         self.assertEqual(cmd[cmd.index('-c') + 1], 'copy')  # no encoding: no CPU on match day
         self.assertTrue(cmd[-1].endswith('/live/live-01-cam2.ts'))
         self.assertEqual(m._live_capture['camera'], 'cam2')

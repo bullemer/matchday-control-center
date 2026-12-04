@@ -810,6 +810,7 @@ def _paths():
         if p.get("name") in CAMERA_IDS:
             if p.get("ready"):
                 _camera_audio[p["name"]] = any(t in AUDIO_CODECS for t in p.get("tracks") or [])
+                _camera_tracks[p["name"]] = list(p.get("tracks") or [])
                 source = (p.get("source") or {}).get("id")
                 if _camera_source.get(p["name"]) != source:  # a new connection: fresh counters
                     _inputs.pop(p["name"], None); _input_bytes.pop(p["name"], None); _srt_stats.pop(p["name"], None)
@@ -817,10 +818,12 @@ def _paths():
                 _note_input(p, now)
             else:
                 _camera_audio.pop(p["name"], None)
+                _camera_tracks.pop(p["name"], None)
                 _camera_source.pop(p["name"], None)
                 _inputs.pop(p["name"], None); _input_bytes.pop(p["name"], None); _srt_stats.pop(p["name"], None)
     for name in set(_camera_audio) - {p.get("name") for p in items}:
         _camera_audio.pop(name, None)
+        _camera_tracks.pop(name, None)
         _camera_source.pop(name, None)
         _inputs.pop(name, None); _input_bytes.pop(name, None); _srt_stats.pop(name, None)
     return {p["name"]: bool(p.get("ready")) for p in items}
@@ -1119,6 +1122,7 @@ def get_mixer():
 
 
 _camera_audio = {}     # camera -> True/False: publishes an audio track (from the MediaMTX path list)
+_camera_tracks = {}    # camera -> codec names of its tracks (MediaMTX's); decides how ffmpeg reads it
 _camera_source = {}    # camera -> MediaMTX publisher session id; changes when a camera reconnects
 _relay_sources = {}    # camera -> publisher session of every camera the running relay reads
 _follow_last = None    # last camera with sound that "sound follows the cut" put on air
@@ -1294,7 +1298,84 @@ def _relay_ffmpeg():
 
 
 def _input(path):
+    """A feed read over RTSP. For one track only (meters, the headset monitor, a camera that
+    contributes just its sound) and for codecs the other protocols do not carry: with two
+    tracks ffmpeg sets sound and picture apart, see _synced_input."""
     return ["-rtsp_transport", "tcp", "-timeout", "5000000", "-i", f"{RTSP_BASE}/{path}"]
+
+
+_srt_readable = None
+
+
+def _ffmpeg_reads_srt():
+    """ffmpeg is built with SRT (needed to read an H.265 camera with sound and picture aligned)."""
+    global _srt_readable
+    if _srt_readable is None:
+        try:
+            out = subprocess.run(["ffmpeg", "-hide_banner", "-protocols"], capture_output=True, text=True, timeout=5).stdout
+            _srt_readable = bool(re.search(r"^\s*srt\s*$", out.split("Output:")[0], re.M))
+        except (OSError, subprocess.TimeoutExpired):
+            _srt_readable = False
+    return _srt_readable
+
+
+def _reader(tracks):
+    """How ffmpeg should read a feed with these track codecs: "rtmp", "srt" or "rtsp".
+
+    Over RTSP, ffmpeg places the first packet of each track at the same instant and corrects
+    that only with a later sender report, so sound and picture of one camera came out apart:
+    measured with a camera that flashes and beeps at once, 330 ms on the slot itself, another
+    value after every cut (-535 to +590 ms on the program) and about a second in the first ten
+    seconds of a recording. RTMP and MPEG-TS over SRT carry one clock for both tracks (10 ms).
+    RTMP is in every ffmpeg but takes H.264 only (ffmpeg 6.1 finds no picture in H.265 over
+    RTMP); SRT takes both. Anything else stays on RTSP, with that offset."""
+    video = [t for t in tracks if t in VIDEO_CODECS]
+    audio = [t for t in tracks if t in AUDIO_CODECS]
+    if len(video) != 1 or len(audio) > 1 or any(t != "MPEG-4 Audio" for t in audio):
+        return "rtsp"
+    if video == ["H264"]:
+        return "rtmp"
+    if video == ["H265"] and _ffmpeg_reads_srt():
+        return "srt"
+    return "rtsp"
+
+
+def _synced_input(path, reader, probe=("500000", "500000")):
+    """Input options for a feed with sound and picture, read the way _reader chose.
+    probe = (probesize, analyzeduration): the tracks are announced at once on all three, so
+    long probing only delays the start; ffmpeg learns the picture size from the first frame."""
+    if reader == "rtmp":
+        return ["-probesize", probe[0], "-analyzeduration", probe[1], "-rw_timeout", "5000000",
+                "-i", f"{RTMP_BASE}/{path}"]
+    if reader == "srt":
+        # A short receive buffer: this is the loopback. Measured start as fast as RTSP with
+        # 200 kB / 0.2 s of probing (1.0 s with the RTSP values).
+        return ["-probesize", "200000", "-analyzeduration", "200000", "-rw_timeout", "5000000",
+                "-i", f"srt://127.0.0.1:{SRT_PORT}?streamid=read:{path}&latency=20000"]
+    return ["-probesize", probe[0], "-analyzeduration", probe[1]] + _input(path)
+
+
+def _publish(path):
+    """Output options that publish sound and picture to a feed of the media server.
+
+    RTSP, because the server hands a feed over to a new RTSP publisher at once; a new RTMP
+    publisher is analysed for about two seconds first and what it sent meanwhile then comes
+    in one burst (measured: 2.2 s of extra programme time per cut).
+    muxdelay 0: the server takes the first packets of the two tracks as simultaneous, and by
+    default ffmpeg collects up to 0.7 s of AAC frames into one packet, more the quieter the
+    sound is. That delayed the sound's first packet by a different amount at every start
+    (measured: 19 to 489 ms off over six starts of one command, 19 to 50 ms with this)."""
+    return ["-muxdelay", "0", "-f", "rtsp", "-rtsp_transport", "tcp", f"{RTSP_BASE}/{path}"]
+
+
+def _final_input():
+    """The finished picture (always H.264 and AAC) for the recorder and the platforms.
+
+    They copy without decoding, and the copy to a platform (FLV) cannot start before it knows
+    the picture's parameters. Over RTMP these come with the next key frame, up to two seconds
+    away: with one second of probing 6 of 8 starts failed. ffmpeg stops probing as soon as it
+    has them (measured: started after 1.7 s on average, 8 of 8)."""
+    return _synced_input("final", "rtmp", probe=("8000000", "4000000"))
 
 
 def _program_input():
@@ -1328,12 +1409,12 @@ def _camera_input(path, audio_only=False):
     A camera that only contributes sound is fetched without its video."""
     # MediaMTX announces the tracks, so ffmpeg's default stream probing only delayed every
     # cut by about a second (measured: new picture on air after 2.4 s, 1.2 s with this).
-    options = ["-thread_queue_size", "512", "-probesize", "500000", "-analyzeduration", "500000"]
+    options = ["-thread_queue_size", "512"]
     if audio_only:
-        options += ["-allowed_media_types", "audio"]
-    elif _relay_uses_nvenc() and _NVDEC:
+        return options + ["-probesize", "500000", "-analyzeduration", "500000", "-allowed_media_types", "audio"] + _input(path)
+    if _relay_uses_nvenc() and _NVDEC:
         options += ["-hwaccel", "cuda"]  # decode on the GPU; frames come back for the filters
-    return options + _input(path)
+    return options + _synced_input(path, _reader(_camera_tracks.get(path) or []))
 
 
 VIDEO_CODECS = {"H264", "H265", "AV1", "VP8", "VP9", "MPEG-4 Video", "MPEG-1/2 Video", "M-JPEG"}
@@ -1356,6 +1437,8 @@ def _probe(cam):
     if not info.get("ready"):
         raise ValueError(f"Cannot read {cam}")
     tracks = info.get("tracks") or []
+    if cam in CAMERA_IDS:
+        _camera_tracks[cam] = list(tracks)
     return {"video" for t in tracks if t in VIDEO_CODECS} | {"audio" for t in tracks if t in AUDIO_CODECS}
 
 
@@ -1389,10 +1472,37 @@ def _db_to_volume(db):
     return 10 ** (db / 20)
 
 
+JOIN_TRIM = 0.8
+# An AAC encoder's first packet lies one frame (1024 samples) before the sound it was given.
+# The media server takes the first packets of both tracks as simultaneous, so the picture
+# starts that much earlier too (its first frame repeated): measured 43 ms off on average
+# without, 25 ms with (true value about 20 ms).
+PICTURE_START = f"{-1024 / 48000:.4f}"
+
+
+def _join(audio):
+    """Filter head for a camera's picture or its sound in a relay: both begin at the same
+    instant, JOIN_TRIM seconds after the relay joined the camera, and count from zero there.
+
+    A relay gets a camera's sound at once but its picture only from the next key frame (up to
+    a second in for the usual one-second interval). The old setpts=PTS-STARTPTS moved that
+    first picture to zero while the sound kept its time, so the sound came late by a different
+    amount after every cut. Cutting both tracks at one time keeps them together, and the
+    media server needs them to begin together: over RTSP it takes the first packets of the
+    two tracks as simultaneous. Nothing that queued up before that instant is sent, so a cut
+    adds less programme time than before (measured 0.25 s, was 0.4 s). 0.8 s covers most
+    joins of a camera with a key frame every second; a key frame that comes later is covered
+    by fps start_time (see PICTURE_START), which holds the first picture for the difference. A relay now needs
+    a constant 1.5 s to start (before: 0.9 to 1.6 s, by luck with the key frame); a shorter
+    cut time than 0.8 s did not make it faster (measured with 0.5 and 0.65 s)."""
+    a = "a" if audio else ""
+    return f"{a}trim=start={JOIN_TRIM},{a}setpts=PTS-{JOIN_TRIM}/TB,"
+
+
 def _video_filters(width, height, secondary_index, layout):
     def fit(pad, w, h, label):
-        return (f"[{pad}]setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=decrease,"
-                f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[{label}]")
+        return (f"[{pad}]{_join(False)}scale={w}:{h}:force_original_aspect_ratio=decrease,"
+                f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30:start_time={PICTURE_START}[{label}]")
     if secondary_index is None or layout["mode"] == "single":
         return [fit("0:v:0", width, height, "vout")]
     if layout["mode"] == "split":
@@ -1515,6 +1625,7 @@ def _relay_command(cam, wanted, replay=None):
     # (and the recording) with minutes of audio per second until the relay is replaced.
     cmd += ["-re", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
     parts, labels, monitor_labels, channels = [], [], [], {}
+    pictured = {i for i, _ in inputs_by_camera.values()}
     for index, (channel, pad, gain) in enumerate(sources):
         name = f"m{index}"
         mic = channel.startswith("usb:")
@@ -1525,7 +1636,9 @@ def _relay_command(cam, wanted, replay=None):
         gate = f"agate@{_gate_name(name)}={_gate_options()}," if mic else ""
         # The headset monitor gets every source except the microphones.
         split = f",asplit=2[{name}][{name}x]" if not mic else f"[{name}]"
-        parts.append(f"[{pad}]{delay}aresample=48000:async=1,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+        # The sound of a camera whose picture this relay shows starts where that picture does.
+        join = _join(True) if int(pad.split(":")[0]) in pictured else ""
+        parts.append(f"[{pad}]{delay}{join}aresample=48000:async=1,aformat=sample_fmts=fltp:channel_layouts=stereo,"
                      f"{gate}volume@{name}={0.0 if _muted else _db_to_volume(gain):.4f}{split}")
         labels.append(f"[{name}]")
         if not mic:
@@ -1548,7 +1661,7 @@ def _relay_command(cam, wanted, replay=None):
     return cmd + ["-filter_complex", ";".join(parts), "-map", "[vout]", "-map", "[aout]",
         *_relay_video_codec(), "-pix_fmt", "yuv420p", "-g", "30", "-b:v", bitrate,
         "-c:a", "aac", "-ar", "48000", "-ac", "2",
-        "-shortest", "-f", "rtsp", "-rtsp_transport", "tcp", f"{RTSP_BASE}/program",
+        "-shortest", *_publish("program"),
         # The headset monitor: a failure here must never touch the program output.
         "-map", "[mon]", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
         "-f", "tee", f"[f=rtsp:rtsp_transport=tcp:onfail=ignore]{RTSP_BASE}/monitor"], \
@@ -2491,7 +2604,9 @@ def _launch_encoder():
     nvidia = _hw_wanted == "nvidia" and bool(_nvenc_ok) and not _hw_warning
     hardware = intel or nvidia
     upload = ",format=nv12,hwupload" if intel else ""
-    vf = (f"[0:v]{vf}[base];{_overlay_source()},scale={width}:{height},format=rgba[score67];"
+    # fps: the picture starts with the sound's first packet, see PICTURE_START (after scale,
+    # which must stay at the head: it takes the stand-by card's other size, see _program_input).
+    vf = (f"[0:v]{vf},fps=30:start_time={PICTURE_START}[base];{_overlay_source()},scale={width}:{height},format=rgba[score67];"
           f"[base][score67]overlay=0:0:format=yuv420:eof_action=pass{upload}[vout]")
     if intel:  # no B-frames, like x264's zerolatency
         codec = ["-c:v", "h264_vaapi", "-bf", "0"]
@@ -2505,13 +2620,13 @@ def _launch_encoder():
         "-filter_complex", vf, "-map", "[vout]", "-map", "0:a:0", *codec,
         "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", f"{int(bitrate[:-1]) * 2}k", "-g", "60",
         "-r", "30", "-c:a", "aac", "-b:a", "128k",
-        "-ar", "48000", "-ac", "2", "-f", "rtsp", "-rtsp_transport", "tcp", f"{RTSP_BASE}/final"]
+        "-ar", "48000", "-ac", "2", *_publish("final")]
     _encoder_proc, _encoder_hw = Process(cmd), hardware
 
 
 def _launch_pusher(target):
     """Forward the finished picture to one destination without re-encoding."""
-    cmd = _ffmpeg() + _input("final") + [
+    cmd = _ffmpeg() + _final_input() + [
         "-map", "0:v:0", "-map", "0:a:0", "-c", "copy",
         "-rw_timeout", "10000000", "-f", "flv", target["url"]]
     target["proc"] = Process(cmd, secret=target["secret"], copy=True)
@@ -2555,7 +2670,7 @@ def _launch_recorder():
     path = recordings.new_part(_recording)
     # Every packet goes to disk at once: marks and replays read up to the live edge, and a
     # crash loses nothing buffered (a quiet scene would otherwise sit in 256 KB chunks).
-    cmd = _ffmpeg() + _input("final") + ["-map", "0:v:0", "-map", "0:a:0", "-c", "copy",
+    cmd = _ffmpeg() + _final_input() + ["-map", "0:v:0", "-map", "0:a:0", "-c", "copy",
                                          "-flush_packets", "1", "-f", "mpegts", path]
     _recorder_proc = Process(cmd, copy=True)
 
