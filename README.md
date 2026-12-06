@@ -4,7 +4,7 @@ A Linux dashboard for USB internet tethering, an application-owned Wi-Fi hotspot
 four match cameras and two reporting cameras, a live scoreboard, and a supervised encoder that streams to YouTube,
 Facebook, Twitch and any other RTMP server at the same time, records and replays.
 
-**XbotGo cameras:** an XbotGo Falcon connects directly, without a phone (see [below](#use-an-xbotgo-falcon-as-a-camera)). The companion phone app [Chamelcon](https://github.com/bullemer/chamelcon) (Android) turns an XbotGo Chameleon gimbal into a camera for this dashboard. It sends over SRT into a camera slot, reports battery and temperature, and takes tally, zoom and start/stop from here.
+**XbotGo cameras:** an XbotGo Falcon connects directly, without a phone (see [below](#use-an-xbotgo-falcon-as-a-camera)). The companion phone app [Matchday Camera](https://github.com/bullemer/matchday-camera-android) (Android, formerly Chamelcon) turns an XbotGo Chameleon gimbal into a camera for this dashboard. It sends over SRT into a camera slot, reports battery and temperature, and takes tally, zoom and start/stop from here.
 
 **Scoreboard:** [Score67](https://github.com/bullemer/score67-de) ([score67.de](https://score67.de)) is a live scoreboard for football, basketball and tennis that is controlled from a phone. Its OBS overlay can replace the built-in scoreboard on the video: see [Scoreboard sources](#scoreboard-sources).
 
@@ -20,13 +20,13 @@ Facebook, Twitch and any other RTMP server at the same time, records and replays
 
 ## Control a Chameleon gimbal camera
 
-In **Cams**, select **Tracking (XbotGo, gimbal)** for the camera. On the phone, open [Chamelcon](https://github.com/bullemer/chamelcon) (called Chameleon Stream before 0.17.0), select **Gimbal** and **SRT**, enter the laptop address and matching camera slot, and tap **Save SRT settings**. Enable **Follow dashboard settings**. The camera card now shows controls for the phone stream, the Bluetooth gimbal connection and tracking. Connect the gimbal before starting tracking. Keep the app open on the phone while waiting for a remote stream start.
+In **Cams**, select **Tracking (XbotGo, gimbal)** for the camera. On the phone, open [Matchday Camera](https://github.com/bullemer/matchday-camera-android) (formerly Chamelcon), choose **Chameleon gimbal** and, under **Send to**, **Matchday Control Center**. The app finds this laptop on the network by itself (or type its address or scan the slot's QR code); pick the matching camera slot and tap **Save**. Switch on **Follow the Control Center**. The camera card now shows controls for the phone stream, the Bluetooth gimbal connection and tracking. Connect the gimbal before starting tracking. Keep the app open on the phone while waiting for a remote stream start.
 
 ## Use an XbotGo Falcon as a camera
 
 The Falcon films and tracks on its own. The dashboard can take its picture **directly, without a phone**: it asks the Falcon for its live stream and puts it into a camera slot unchanged (no re-encoding), where it behaves like any other camera.
 
-1. Put the Falcon on the same network as this laptop (see below) and close the XbotGo and Chamelcon apps: a Falcon serves one controller at a time.
+1. Put the Falcon on the same network as this laptop (see below) and close the XbotGo and Matchday Camera apps: a Falcon serves one controller at a time.
 2. In **Cams**, press **🦅 Use an XbotGo Falcon (no phone)** on the slot. The dashboard searches its networks and lists the Falcons it finds (id, address, firmware). Nothing has to be typed: a Falcon identifies itself.
 3. Press **Use for this camera**. The picture appears within a few seconds. The slot's panel shows state, bitrate, battery, firmware and SD card, and lets you choose the **stream quality** (1080p 8 Mbit/s down to 360p; the Falcon encodes) and the **sport mode**.
 
@@ -39,11 +39,11 @@ The assignment is saved. After a restart, a Wi-Fi dropout or switching the Falco
 - A Falcon that is already reachable (home Wi-Fi, a router) gets the new network over that connection. This also works for the dashboard's own hotspot when the laptop has a second connection, for example a cable.
 - A Falcon on no network is reached through its own hotspot: the laptop's Wi-Fi joins it for a moment (the hotspot password is derived from the Falcon's name) and then returns to where it was. This needs the Wi-Fi adapter free, so not while it runs the dashboard's hotspot.
 
-The Falcon joins and saves a network only while that network is in range. With a single Wi-Fi adapter the laptop cannot run its hotspot and visit the Falcon's hotspot at once; in that case set the Falcon up once with [Chamelcon](https://github.com/bullemer/chamelcon) (**Setup → Add Wi-Fi network …**) while the dashboard's hotspot is on. After that the phone is not needed.
+The Falcon joins and saves a network only while that network is in range. With a single Wi-Fi adapter the laptop cannot run its hotspot and visit the Falcon's hotspot at once; in that case set the Falcon up once with [Matchday Camera](https://github.com/bullemer/matchday-camera-android) (**Setup → Add Wi-Fi network …**) while the dashboard's hotspot is on. After that the phone is not needed.
 
-SD-card recording and the pitch boundary are set in Chamelcon; the dashboard does not control them yet. The direct connection needs the SRT library (`libsrt`, installed with ffmpeg on most systems) and the Python package `paho-mqtt`; tested with Falcon firmware 6.2.1.
+SD-card recording and the pitch boundary are set in Matchday Camera; the dashboard does not control them yet. The direct connection needs the SRT library (`libsrt`, installed with ffmpeg on most systems) and the Python package `paho-mqtt`; tested with Falcon firmware 6.2.1.
 
-**Through a phone instead.** Chamelcon 0.17.0 or later can also forward the Falcon's picture over SRT into a slot: choose **XbotGo Falcon** in the app, tap **Connect**, send to this laptop's address and a free camera slot under **Setup**, and tap **Start sending** on the **Live** tab.
+**Through a phone instead.** Matchday Camera (Chamelcon 0.17.0 or later) can also forward the Falcon's picture over SRT into a slot: choose **XbotGo Falcon** in the app, tap **Connect**, send to this laptop's address and a free camera slot under **Setup**, and tap **Start sending** on the **Live** tab.
 
 ## Requirements and first launch
 

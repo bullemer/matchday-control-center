@@ -47,6 +47,15 @@ class DiscoveryTests(unittest.TestCase):
         self.assertFalse(discovery.start(5000, popen=broken, which=lambda name: name))
         self.assertFalse(discovery.running())
 
+    def test_tells_the_camera_apps_the_ports_and_interface_version(self):
+        args = discovery.command(5000, name="Matchday Control Center on test")
+        self.assertEqual(args[1], "Matchday Control Center on test")
+        self.assertEqual(args[4:], ["path=/", "api=1", "srt=8890", "rtmp=1935"])
+
+    def test_announced_srt_port_is_the_one_the_media_server_uses(self):
+        import media_engine
+        self.assertEqual(discovery.SRT_PORT, media_engine.SRT_PORT)
+
     def test_long_host_names_are_cut_to_what_avahi_accepts(self):
         self.assertLessEqual(len(discovery.command(5000, name="x" * 200)[1].encode()), 63)
 

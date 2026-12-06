@@ -1,4 +1,4 @@
-"""Phone camera status, remote commands and zoom (Chamelcon app).
+"""Phone camera status, remote commands and zoom (Matchday Camera app).
 
 A streaming phone reports zoom, health and tally through the SRT camera slot's HTTP
 endpoint. A Gimbal-mode phone can also report from its idle preview. Its control
@@ -60,7 +60,7 @@ def request_action(cam, action):
         report = _reports.get(cam, {})
         control = report.get("control")
         if not control or time.time() - report["at"] > CONTROL_TTL:
-            raise ValueError("Open Chamelcon in Gimbal mode and enable dashboard control")
+            raise ValueError("Open Matchday Camera on the Chameleon gimbal screen and switch on “Follow the Control Center”")
         if action not in ACTIONS or action not in _actions(control):
             raise ValueError("This action is unavailable in the phone’s current state")
         pending = _commands.get(cam)
@@ -369,7 +369,7 @@ def request_zoom(cam, zoom=None, step=None, wide=False):
     with _lock:
         report = _reports.get(cam)
         if not report or time.time() - report["at"] > REPORT_STALE + HOLD_S:
-            raise ValueError("This camera does not report (Chamelcon app over SRT required)")
+            raise ValueError("This camera does not report (Matchday Camera app sending to the Control Center required)")
         if not report.get("remote_zoom"):
             raise ValueError("Remote zoom is off on this phone (gimbal auto zoom is in control)")
         low = report.get("zoom_min") or 1.0

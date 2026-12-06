@@ -1,6 +1,6 @@
 """XbotGo Falcon: the wire protocol as far as the dashboard needs it. Pure code, no I/O.
 
-Verified against Falcon firmware 6.2.1 (and the Chamelcon Android app, which speaks the same).
+Verified against Falcon firmware 6.2.1 (and the Matchday Camera Android app, which speaks the same).
 
 Control and signalling run over the Falcon's own MQTT broker (port 1883, no login):
   AZR 01 -> AZA   firmware version and serial numbers (see parse_version)

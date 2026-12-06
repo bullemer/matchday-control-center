@@ -409,7 +409,7 @@ class FalconCamera:
         my_ip = local_ip_towards(self.host)
         link.publish(self._cap("_connect"), falcon.CONNECT_PAYLOAD)
         if not connack.wait(5):
-            self._set(state="error", text="The Falcon did not answer: is another app (XbotGo, Chamelcon) connected to it?")
+            self._set(state="error", text="The Falcon did not answer: is another app (XbotGo, Matchday Camera) connected to it?")
             return
         keeper = threading.Thread(target=self._keep_alive, args=(link,), daemon=True, name=f"falcon-{self.cam}-keep")
         keeper.start()

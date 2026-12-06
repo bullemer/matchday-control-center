@@ -114,7 +114,7 @@ def over_hotspot(fid, ssid, password):
     free = [d for d in devices if not (d[2] and d[1] == "connected" and _is_access_point(d[2]))]
     if not free:
         return False, ("The Wi-Fi adapter is running the dashboard's hotspot. Stop the hotspot for the setup, "
-                       "or set the Falcon up once with the Chamelcon app.")
+                       "or set the Falcon up once with the Matchday Camera app.")
     device, _, previous = free[0]
     run_cmd(["nmcli", "connection", "delete", SETUP_PROFILE])  # left over from an interrupted setup
     ok, out = run_cmd(["nmcli", "device", "wifi", "connect", fid, "password", falcon.hotspot_password(fid),

@@ -427,7 +427,7 @@
             <button id="match-preview-toggle" onclick="toggleMatchPreview()"
                     class="text-xs px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-slate-300">Hide preview</button>
           </div>
-          <div id="match-zoom" class="phone-status hidden items-center gap-1 text-xs mb-2" title="Zoom of a phone camera (Chamelcon app)">
+          <div id="match-zoom" class="phone-status hidden items-center gap-1 text-xs mb-2" title="Zoom of a phone camera (Matchday Camera app)">
             <button type="button" id="match-zoom-cam" onclick="cycleMatchZoomCam()" title="Tap for the next phone camera"
                     class="px-2 py-1 rounded bg-slate-900 border border-slate-600 text-slate-200 font-semibold">🔍 —</button>
             <span id="match-zoom-info" class="flex-1 min-w-0 truncate text-slate-400"></span>
@@ -719,7 +719,7 @@
             <span data-phone-info class="w-full text-slate-300"></span>
             <span data-phone-zoom-off class="shrink-0 ml-auto text-slate-500" style="display:none"
                   title="The phone is in Gimbal mode with auto zoom: the gimbal controls the zoom. For zoom from here choose Fixed wide or Reporter in the app (or switch auto zoom off).">🔒 zoom: gimbal</span>
-            <span data-phone-zoom class="flex items-center gap-1 shrink-0 ml-auto" title="Zoom of the phone camera (Chamelcon app)">
+            <span data-phone-zoom class="flex items-center gap-1 shrink-0 ml-auto" title="Zoom of the phone camera (Matchday Camera app)">
               <button type="button" onclick="cameraZoom('{{ cam.id }}', {wide: true})" class="px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-slate-200">Wide</button>
               <button type="button" onclick="cameraZoom('{{ cam.id }}', {step: -1})" aria-label="{{ cam.label }} zoom out" class="px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-slate-200 font-bold">−</button>
               <span data-phone-zoom-value class="w-12 text-center text-slate-200 font-mono"></span>
@@ -1396,7 +1396,7 @@
           <div class="text-sm text-slate-300 mt-3 space-y-2">
             <p>Every camera can use every slot: Cam 1–4 film the game, Reporter 1–2 are for interviews. A slot never needs to know the model. The phone app tells the dashboard what it is.</p>
             <ul class="list-disc pl-5 space-y-1">
-              <li><b>XbotGo gimbal + Android phone</b> (Chamelcon app): sends video over SRT, reports to the dashboard. Gimbal panel: connect, tracking, zoom.</li>
+              <li><b>XbotGo Chameleon gimbal + Android phone</b> (Matchday Camera app, formerly Chamelcon): sends video over SRT, reports to the dashboard. Gimbal panel: connect, tracking, zoom.</li>
               <li><b>Touchline</b> (iPhone on a DockKit gimbal, e.g. Osmo Mobile 8P): reports to the dashboard. Gimbal panel plus pitch lines and follow rating. Video only arrives with a build that has the Start stream button.</li>
               <li><b>FoloCam</b> (original iPhone app on a DockKit gimbal): records on the iPhone only. No slot, no picture in the dashboard. Copy the file from the phone after the match.</li>
               <li><b>Osmo Pocket</b> (own gimbal, planned): any slot as a plain camera if it sends RTMP or SRT to the laptop. Picture, cuts and recording work; no remote control from the dashboard.</li>
@@ -1418,12 +1418,12 @@
           </div>
         </details>
         <details class="bg-slate-900 rounded-lg px-4 py-3 border border-slate-700">
-          <summary class="text-sm font-semibold text-white cursor-pointer">🤖 How to: XbotGo gimbal (Chamelcon)</summary>
+          <summary class="text-sm font-semibold text-white cursor-pointer">🤖 How to: XbotGo Chameleon gimbal (Matchday Camera for Android)</summary>
           <div class="text-sm text-slate-300 mt-3 space-y-2">
             <ol class="list-decimal pl-5 space-y-1">
               <li>Phone and laptop on the same network (field router or the dashboard hotspot).</li>
-              <li>Open Chamelcon, choose Gimbal mode and save the SRT target from the slot’s QR code.</li>
-              <li>Switch on “Follow dashboard”: resolution, bitrate and delay then come from the slot settings.</li>
+              <li>Open Matchday Camera and choose <b>Chameleon gimbal</b>. Under Send to choose Matchday Control Center: the app finds this laptop by itself (or scan the slot’s QR code), then pick the slot and tap Save.</li>
+              <li>Switch on “Follow the Control Center”: resolution, bitrate and delay then come from the slot settings.</li>
               <li>Tap <b>Start stream</b>, then <b>Connect gimbal</b>, then <b>Start tracking</b> (or use the gimbal panel in the dashboard).</li>
               <li>The screen may be switched off; the stream continues. A red frame on the phone means this camera is on air.</li>
             </ol>
@@ -1446,7 +1446,7 @@
           <summary class="text-sm font-semibold text-white cursor-pointer">🎥 How to: FoloCam and Osmo Pocket</summary>
           <div class="text-sm text-slate-300 mt-3 space-y-2">
             <p><b>FoloCam:</b> set it up and record in the FoloCam app as usual. Start its recording close to the dashboard recording and say the time or clap once in front of all cameras: that makes lining the files up easy later. After the match copy the video from the iPhone into the recording’s folder (the storage folder is shown in Settings).</p>
-            <p><b>XbotGo Falcon:</b> needs no phone. Press “🦅 Use an XbotGo Falcon (no phone)” on a slot: the dashboard finds Falcons on its network and takes the picture directly. A new Falcon first needs the Wi-Fi: “📶 Put a Falcon on a Wi-Fi …” in the same dialog. Close the XbotGo and Chamelcon apps: a Falcon serves one controller at a time.</p>
+            <p><b>XbotGo Falcon:</b> needs no phone. Press “🦅 Use an XbotGo Falcon (no phone)” on a slot: the dashboard finds Falcons on its network and takes the picture directly. A new Falcon first needs the Wi-Fi: “📶 Put a Falcon on a Wi-Fi …” in the same dialog. Close the XbotGo and Matchday Camera apps: a Falcon serves one controller at a time.</p>
             <p><b>Osmo Pocket:</b> start a live stream to a custom RTMP address from the DJI app and enter the slot’s RTMP link (switch the slot’s protocol to RTMP first). Set the mount to Tracking so the AI Director does not expect a pitch map.</p>
           </div>
         </details>
@@ -1468,9 +1468,9 @@
           <div class="text-sm text-slate-300 mt-3 space-y-2">
             <ul class="list-disc pl-5 space-y-1">
               <li><b>Camera does not appear:</b> phone on the same network as the laptop? Laptop address in the link still right (it changes between home Wi-Fi, router and hotspot)? Slot protocol (SRT/RTMP) the same as in the app? Camera password set in Settings but not in the app?</li>
-              <li><b>Chamelcon hangs on “connecting”:</b> tap Stop, wait two seconds, tap Start stream again.</li>
+              <li><b>Matchday Camera hangs on “connecting”:</b> tap Stop, wait two seconds, tap Start stream again.</li>
               <li><b>Two phones fight over one slot</b> (picture jumps, commands get lost): give each phone its own slot. Touchline’s config.json says cam1 unless changed.</li>
-              <li><b>No gimbal panel:</b> slot mount must be Tracking, and the phone must report: Chamelcon with “Follow dashboard” on, Touchline with the right <code>dashboard_url</code>.</li>
+              <li><b>No gimbal panel:</b> slot mount must be Tracking, and the phone must report: Matchday Camera with “Follow the Control Center” on, Touchline with the right <code>dashboard_url</code>.</li>
               <li><b>Touchline says “Waiting for a paired gimbal”:</b> iOS sees no docked gimbal. Close DJI Mimo, pair again via NFC, wait for the nod; on the 8P remove the detachable monitor.</li>
               <li><b>Touchline gimbal turns away from play:</b> set <code>yaw_direction</code> (or <code>pitch_direction</code>) in config.json to the opposite sign (1 / -1).</li>
               <li><b>Pitch lines editor shows “Waiting for a picture”:</b> the phone is not reaching the dashboard: check <code>dashboard_url</code> and the network.</li>
@@ -1689,7 +1689,7 @@
                 class="text-slate-400 hover:text-white text-lg font-bold px-2 py-1">✕</button>
       </div>
       <p class="text-xs text-slate-300">The Falcon films and follows play on its own. The dashboard takes its picture directly into
-        <b id="falcon-dialog-cam"></b>. The Falcon must be on the same network as this computer, and the XbotGo and Chamelcon apps must not be connected to it.</p>
+        <b id="falcon-dialog-cam"></b>. The Falcon must be on the same network as this computer, and the XbotGo and Matchday Camera apps must not be connected to it.</p>
       <p id="falcon-find-status" aria-live="polite" class="text-xs text-slate-400"></p>
       <div id="falcon-find-list" class="space-y-2"></div>
       <div class="flex flex-wrap gap-2">
@@ -3069,7 +3069,7 @@
       }
     }
 
-    // Phone status (battery, temperature) and remote zoom from the Chamelcon app.
+    // Phone status (battery, temperature) and remote zoom from the Matchday Camera app.
     function renderCameraReports(reports) {
       lastReports = reports;
       renderMatchZoom();
@@ -3173,7 +3173,7 @@
       if (!visible) return;
       const status = panel.querySelector('[data-gimbal-status]');
       if (!control) {
-        status.textContent = 'Open Chamelcon 0.10.0 or later in Gimbal mode, save the SRT target and enable Follow dashboard. '
+        status.textContent = 'Open Matchday Camera on the Chameleon gimbal screen, send to this Control Center and switch on “Follow the Control Center”. '
           + 'Touchline: put this dashboard\'s address into its config.json.';
       } else {
         const tracking = control.gimbal === 'ready' ? (control.tracking ? 'on' : 'off') : 'unavailable';
