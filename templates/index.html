@@ -3205,7 +3205,7 @@
       const panel = document.querySelector(`[data-gimbal-panel="${cam}"]`);
       if (!panel) return;
       const report = lastReports[cam];
-      const touchline = !!report && (report.app || '').startsWith('touchline');
+      const touchline = !!report && /^(touchline|matchday-camera-ios) /.test(report.app || '');
       panel.querySelector('[data-lines-button]').hidden = !touchline;
       panel.querySelector('[data-tuning-button]').hidden = !touchline;
       if (tuningCam === cam) renderTuning();

@@ -94,6 +94,13 @@ class PhoneActionTests(unittest.TestCase):
             cc.record_report("cam1", dict(self.phone, app="touchline 0.1.0", gimbal=state))
             self.assertEqual(cc.get_reports()["cam1"]["control"]["actions"], actions)
 
+    def test_iphone_app_is_recognised_by_its_old_and_new_name(self):
+        for app in ("touchline 0.1.0", "matchday-camera-ios 1.0.0"):
+            cc.record_report("cam1", dict(self.phone, app=app, gimbal="ready"))
+            self.assertEqual(cc.get_reports()["cam1"]["control"]["actions"], ["start_stream", "start_tracking"])
+        for app in ("matchday-camera 1.0.0", "touchlinex 1", None):
+            self.assertFalse(cc.is_iphone_app(app))
+
     def test_all_actions_require_confirmation_and_use_reported_state(self):
         for action, update in [
             ('connect_gimbal', {'gimbal': 'ready'}), ('start_tracking', {'tracking': True}),

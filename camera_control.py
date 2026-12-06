@@ -34,6 +34,15 @@ _commands = {}
 ACTIONS = ("start_stream", "stop_stream", "connect_gimbal", "disconnect_gimbal", "start_tracking", "stop_tracking")
 
 
+# The iPhone app (Touchline, to be renamed Matchday Camera for iPhone): steers its own
+# DockKit gimbal, so there is no gimbal connect / disconnect; it takes tuning and stills.
+IPHONE_APPS = ("touchline ", "matchday-camera-ios ")
+
+
+def is_iphone_app(app):
+    return isinstance(app, str) and app.startswith(IPHONE_APPS)
+
+
 def _phone_control(data):
     session = data.get("control_session")
     if not isinstance(session, str) or not 1 <= len(session) <= 64 or data.get("mode") != "gimbal":
@@ -42,7 +51,7 @@ def _phone_control(data):
     if stream not in ("stopped", "connecting", "live") or gimbal not in ("disconnected", "connecting", "ready") or type(tracking) is not bool:
         raise ValueError("Invalid phone control state")
     error = data.get("gimbal_error")
-    return {"session": session, "touchline": str(data.get("app", "")).startswith("touchline "), "stream": stream, "gimbal": gimbal, "tracking": tracking,
+    return {"session": session, "touchline": is_iphone_app(data.get("app")), "stream": stream, "gimbal": gimbal, "tracking": tracking,
             "gimbal_error": error[:120] if gimbal == "disconnected" and isinstance(error, str) else None}
 
 

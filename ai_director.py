@@ -416,7 +416,7 @@ def _rate_followers(now=None):
         return
     cams = _read_state().get("cams", {})
     for cam, report in camera_control.get_reports().items():
-        if cam not in cams or not (report.get("app") or "").startswith("touchline"):
+        if cam not in cams or not camera_control.is_iphone_app(report.get("app")):
             continue
         following = (report.get("control") or {}).get("tracking") is True
         follow_rating.add(cam, cams[cam], following, now)
