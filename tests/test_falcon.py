@@ -61,9 +61,23 @@ class StatusTests(unittest.TestCase):
     def test_battery_record_sd(self):
         self.assertEqual(falcon.parse_battery(b"\x38\x01"), {"percent": 56, "charging": True})
         self.assertIsNone(falcon.parse_battery(b""))
-        self.assertEqual(falcon.parse_record(b"\x02\x03\xe9"), {"state": "idle", "error": 1001})
-        self.assertFalse(falcon.sd_present(bytes(8)))
-        self.assertTrue(falcon.sd_present(b"\0\1"))
+        # AMR: state, u16 error, u32 seconds
+        self.assertEqual(falcon.parse_record_event(b"\x02\x03\xe9"), {"state": "idle", "error": 1001, "seconds": 0})
+        self.assertEqual(falcon.parse_record_event(bytes.fromhex("00" "0000" "0000003c" "0000")),
+                         {"state": "recording", "error": 0, "seconds": 60})
+        self.assertEqual(falcon.parse_record_event(b"\x03")["state"], "countdown")
+        # AKA: state, u32 seconds, ai, boundary, origin, u16 countdown, u16 marks; no error code
+        aka = bytes.fromhex("00" "000003e9" "00" "00" "00" "0000" "0002")
+        self.assertEqual(falcon.parse_record_state(aka), {"state": "recording", "error": 0, "seconds": 1001})
+        self.assertIsNone(falcon.parse_record_state(b""))
+        # CSA: mount state, total and free in tenths of a GB (little-endian)
+        self.assertEqual(falcon.parse_sd(bytes.fromhex("01" "50020000" "1e010000")),
+                         {"present": True, "ready": True, "total_gb": 59.2, "free_gb": 28.6})
+        self.assertEqual(falcon.parse_sd(bytes(9)), {"present": False, "ready": False, "total_gb": 0.0, "free_gb": 0.0})
+        self.assertEqual(falcon.parse_sd(bytes.fromhex("02" "50020000" "00000000"))["ready"], False)
+        self.assertFalse(falcon.parse_sd(bytes(8))["present"])
+        self.assertTrue(falcon.parse_sd(b"\0\1")["present"])
+        self.assertIsNone(falcon.parse_sd(b""))
 
     def test_stream_request_matches_the_xbotgo_app(self):
         # _startPushStream as sent by the XbotGo app 5.4.0 to firmware 6.2.1

@@ -5,7 +5,7 @@ Verified against Falcon firmware 6.2.1 (and the Matchday Camera Android app, whi
 Control and signalling run over the Falcon's own MQTT broker (port 1883, no login):
   AZR 01 -> AZA   firmware version and serial numbers (see parse_version)
   BPR 03 -> BPA   sport modes; AVR <u16 mode> -> AVA 01 sets one
-  CTR 01 -> AJR   battery (AJR also arrives unasked); AKR 01 -> AKA record state; CSR 01 -> CSA SD card
+  CTR 01 -> AJR   battery (AJR also arrives unasked); AKR 01 -> AKA record state (AMR = record events); CSR 01 -> CSA SD card
   ULWCR {json} -> ULWCA   join a Wi-Fi network (password Base64-encoded)
 Live picture, with the Falcon id (its hotspot name, e.g. Xbt-F-1a2b3c) and a controller id we choose:
   capture/<falcon>/<controller>/_connect          08 01   -> monitor/<controller>/<falcon>/_connack
@@ -142,19 +142,39 @@ def parse_battery(ajr):
     return {"percent": ajr[0], "charging": len(ajr) > 1 and ajr[1] != 0} if ajr else None
 
 
-RECORD_STATES = {0: "recording", 1: "paused", 2: "idle", 3: "saving"}
+RECORD_STATES = {0: "recording", 1: "paused", 2: "idle", 3: "countdown"}
+NO_SD_CARD = 1001
 
 
-def parse_record(payload):
-    """AKA / AMR: u8 state, u16 error code (1001 = no SD card)."""
-    if not payload:
+def parse_record_state(aka):
+    """AKA, the answer to AKR: u8 state, u32 seconds recorded, then flags. It carries no error code."""
+    if not aka:
         return None
-    return {"state": RECORD_STATES.get(payload[0], "unknown"),
-            "error": struct.unpack_from(">H", payload, 1)[0] if len(payload) >= 3 else 0}
+    return {"state": RECORD_STATES.get(aka[0], "unknown"), "error": 0,
+            "seconds": struct.unpack_from(">I", aka, 1)[0] if len(aka) >= 5 else 0}
 
 
-def sd_present(csa):
-    return any(csa)
+def parse_record_event(amr):
+    """AMR, sent after a record command or when the Falcon changes state by itself:
+    u8 state, u16 error code (1001 = no SD card), u32 seconds recorded."""
+    if not amr:
+        return None
+    return {"state": RECORD_STATES.get(amr[0], "unknown"),
+            "error": struct.unpack_from(">H", amr, 1)[0] if len(amr) >= 3 else 0,
+            "seconds": struct.unpack_from(">I", amr, 3)[0] if len(amr) >= 7 else 0}
+
+
+def parse_sd(csa):
+    """CSA: u8 mount state (0 no card, 1 ready, anything else: the Falcon wants it formatted),
+    u32 total and u32 free, little-endian, in tenths of a GB. Older, shorter answers only say
+    whether a card is there."""
+    if not csa:
+        return None
+    if len(csa) < 9:
+        present = any(csa)
+        return {"present": present, "ready": present, "total_gb": None, "free_gb": None}
+    total, free = struct.unpack_from("<II", csa, 1)
+    return {"present": csa[0] != 0, "ready": csa[0] == 1, "total_gb": total / 10, "free_gb": free / 10}
 
 
 # ---------------------------------------------------------------- protobuf (just enough)

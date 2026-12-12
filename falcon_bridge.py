@@ -397,9 +397,9 @@ class FalconCamera:
         self._set(state="connecting", text="Connecting …", host=self.host, firmware=info["firmware"])
         link = self._link = Link(self.host)
         link.subscribe("AJR", lambda t, p: self._set(battery=falcon.parse_battery(p)))
-        for topic in ("AKA", "AMR"):
-            link.subscribe(topic, lambda t, p: self._set(record=falcon.parse_record(p)))
-        link.subscribe("CSA", lambda t, p: self._set(sd=falcon.sd_present(p)))
+        link.subscribe("AKA", lambda t, p: self._set(record=falcon.parse_record_state(p)))
+        link.subscribe("AMR", lambda t, p: self._set(record=falcon.parse_record_event(p)))
+        link.subscribe("CSA", lambda t, p: self._set(sd=falcon.parse_sd(p)))
         connack = threading.Event()
         link.subscribe(falcon.monitor_topic(self._controller, self.fid, "#"),
                        lambda t, p: t.endswith("/_connack") and connack.set())

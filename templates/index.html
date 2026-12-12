@@ -3577,6 +3577,14 @@
     // ──────────────────────── XbotGo Falcon without a phone ────────────────────────
     const FALCON = {{ falcon_options|tojson }};
     const falcon = {cam: null, status: {}, setup: []};
+    const FALCON_RECORD = {recording: 'running', paused: 'paused', countdown: 'starting'};
+    function falconSdText(sd) {
+      if (!sd.present) return 'no SD card';
+      if (!sd.ready) return 'SD card must be formatted';
+      if (sd.free_gb === null) return 'SD card in';
+      if (sd.free_gb < 1) return 'SD card full';
+      return `SD card ${sd.free_gb >= 10 ? Math.floor(sd.free_gb) : sd.free_gb.toFixed(1)} GB free`;
+    }
     const FALCON_STATES = {off: 'Waiting for the media server', searching: '🔎 Searching', connecting: '⏳ Connecting',
                            waiting: '⏳ Waiting for the picture', live: '🟢 Live', error: '⚠️ Problem'};
 
@@ -3597,8 +3605,10 @@
         if (f.battery) detail.push(`🔋 ${f.battery.percent}%${f.battery.charging ? ' (charging)' : ''}`);
         if (f.firmware) detail.push('firmware ' + f.firmware);
         if (f.host) detail.push(f.host);
-        if (f.sd === false) detail.push('no SD card');
-        if (f.record && f.record.state !== 'idle') detail.push('SD card: ' + f.record.state);
+        if (f.sd) detail.push(falconSdText(f.sd));
+        if (f.record && f.record.error === 1001) detail.push('cannot record: no SD card');
+        else if (f.record && f.record.state !== 'idle') detail.push('SD recording: ' + (FALCON_RECORD[f.record.state] || f.record.state)
+          + (f.record.state === 'recording' && f.record.seconds ? ' ' + fmtClock(f.record.seconds) : ''));
         if (f.dropped) detail.push(`${f.dropped} packets not delivered`);
         box.querySelector('[data-falcon-detail]').textContent = detail.join(' · ');
         const quality = box.querySelector('[data-falcon-quality]');
