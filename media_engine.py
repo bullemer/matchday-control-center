@@ -3,11 +3,17 @@ from __future__ import annotations
 
 from browser_overlay import FRAME_PATH, OverlayFeeder, ensure_frame
 import camera_control
+import camera_recovery
+import camera_sync
+import shot_policy as policies
+import aligned_switcher
+import aligned_frames
 import falcon_cameras
 import recordings
 import settings_store
 
 import hashlib
+import hmac
 import collections
 import json
 import logging
@@ -55,7 +61,8 @@ MATCH_CAMERAS = ["cam1", "cam2", "cam3", "cam4"]
 REPORT_CAMERAS = ["cam5", "cam6"]
 CAMERA_IDS = MATCH_CAMERAS + REPORT_CAMERAS
 CAMERA_SETTING = BASE / "data/cameras.json"
-_camera_info = {}         # camera -> {"label", "position"} (operator's names, data/cameras.json)
+_camera_info = {}         # per-slot settings in data/cameras.json
+_camera_save_lock = threading.Lock()
 _lock = threading.RLock()
 # Serializes relay replacement. Slow work (probe, waiting for frames) happens under this
 # lock only, never under _lock, so status, STOP and the supervisor stay responsive.
@@ -513,6 +520,8 @@ QUALITY_LABELS = {"2160p": "2160p · 16 Mbit/s (strong Wi-Fi only)", "1440p": "1
                   "720p-low": "720p · 1.8 Mbit/s (weak Wi-Fi)", "480p": "480p · 1 Mbit/s (very weak link)"}
 
 
+SHOT_ROLES = ("unassigned", "main", "left_goal", "right_goal", "tactical", "close_up", "mobile")
+MANUAL_ROLES = ("close_up", "mobile")
 MOUNTS = ("fixed", "tracking", "handheld")  # tracking: XbotGo, motorised gimbal
 
 
@@ -522,6 +531,8 @@ def _default_camera(cam):
     # SRT by default: steadier on weak Wi-Fi, H.265, encryption (RTMP stays accepted too).
     return {"label": _default_label(cam), "position": "", "protocol": "srt", "latency_ms": 300,
             "encrypt": False, "passphrase": "", "quality": "720p" if cam in REPORT_CAMERAS else "1080p",
+            "shot_policy": policies.policy({}, "mobile" if cam in REPORT_CAMERAS else "unassigned"),
+            "shot_role": "mobile" if cam in REPORT_CAMERAS else "unassigned",
             "mount": "handheld" if cam in REPORT_CAMERAS else "fixed", "wide": False}
 
 
@@ -545,6 +556,18 @@ def _clean_camera(cam, entry):
     if entry.get("mount") in MOUNTS:
         clean["mount"] = entry["mount"]
     clean["wide"] = entry.get("wide") is True and cam in MATCH_CAMERAS
+    if cam in MATCH_CAMERAS:
+        role = entry.get("shot_role")
+        if role in SHOT_ROLES:
+            clean["shot_role"] = role
+        elif clean["wide"]:
+            clean["shot_role"] = "tactical"
+        try:
+            clean["shot_policy"] = policies.policy(entry.get("shot_policy", {}), clean["shot_role"])
+        except ValueError:
+            clean["shot_policy"] = policies.policy({"selection": "manual"}, clean["shot_role"])
+        if clean["shot_policy"]["selection"] == "manual":
+            clean["wide"] = False
     return clean
 
 
@@ -556,8 +579,22 @@ def load_camera_setting():
     except (OSError, ValueError):
         saved = {}
     saved = saved if isinstance(saved, dict) else {}
+    wide_taken = False
     for cam in CAMERA_IDS:
-        _camera_info[cam] = _clean_camera(cam, saved.get(cam))
+        info = _clean_camera(cam, saved.get(cam))
+        info["wide"] = info["wide"] and not wide_taken
+        wide_taken |= info["wide"]
+        _camera_info[cam] = info
+
+
+def director_cameras():
+    """Match slots available for suggestions and automatic cuts, independent of hardware."""
+    with _lock:
+        if not _camera_info:
+            load_camera_setting()
+        return {cam for cam in MATCH_CAMERAS
+                if _camera_info[cam]["shot_role"] not in MANUAL_ROLES
+                and _camera_info[cam]["shot_policy"]["selection"] != "manual"}
 
 
 def _srt_stream_id(cam):
@@ -601,7 +638,7 @@ def quality_for(width, height, kbps):
 
 
 def set_camera_info(cam, label=None, position=None, protocol=None, latency_ms=None, encrypt=None,
-                    quality=None, new_passphrase=False, mount=None, wide=None):
+                    quality=None, new_passphrase=False, mount=None, wide=None, shot_role=None, shot_policy=None):
     """Change one camera's settings. Switching encryption (or a new passphrase) changes what
     MediaMTX accepts for that camera: the running server reloads it, only that camera reconnects."""
     if cam not in CAMERA_IDS:
@@ -614,12 +651,30 @@ def set_camera_info(cam, label=None, position=None, protocol=None, latency_ms=No
         return False, "Unknown quality"
     if mount is not None and mount not in MOUNTS:
         return False, "Mount must be fixed, tracking or handheld"
+    if shot_role is not None and (shot_role not in SHOT_ROLES or
+                                  (cam in REPORT_CAMERAS and shot_role != "mobile")):
+        return False, "Invalid shot role for this camera"
     if wide and cam not in MATCH_CAMERAS:
         return False, "Only a match camera can be the wide camera"
     if not _camera_info:
         load_camera_setting()
     with _lock:
         info = _camera_info[cam]
+        prior = (info["shot_role"], info["shot_policy"], info["mount"], info["wide"])
+        role = shot_role if shot_role is not None else info["shot_role"]
+        previous = info["shot_policy"]
+        if role != info["shot_role"]:
+            previous = {**previous, "selection": "suggest"}
+        try:
+            policy = policies.policy(shot_policy if shot_policy is not None else {}, role, previous)
+        except ValueError as exc:
+            return False, str(exc)
+        if wide and policy["selection"] == "manual":
+            return False, "A manual-only camera cannot be the wide fallback"
+        info["shot_role"] = role
+        info["shot_policy"] = policy
+        if policy["selection"] == "manual":
+            info["wide"] = False
         before = (info["encrypt"], info["passphrase"])
         if label is not None:
             info["label"] = str(label).strip()[:24] or _default_label(cam)
@@ -643,13 +698,19 @@ def set_camera_info(cam, label=None, position=None, protocol=None, latency_ms=No
         if encrypt is not None:
             info["encrypt"] = bool(encrypt)
         reload = (info["encrypt"], info["passphrase"]) != before and (info["encrypt"] or before[0])
-        data = {c: dict(v) for c, v in _camera_info.items()}
-    CAMERA_SETTING.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    tmp = CAMERA_SETTING.with_suffix(".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # holds passphrases
-    with os.fdopen(fd, "w") as f:
-        json.dump(data, f, indent=1)
-    os.replace(tmp, CAMERA_SETTING)
+        if prior != (role, policy, info["mount"], info["wide"]):
+            disarm("Shot settings changed")
+    # Simultaneous phone reports and dashboard edits share one temporary file.
+    # Snapshot after acquiring the writer lock so a late save cannot undo a newer edit.
+    with _camera_save_lock:
+        with _lock:
+            data = {c: dict(v) for c, v in _camera_info.items()}
+        CAMERA_SETTING.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = CAMERA_SETTING.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # holds passphrases
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f, indent=1)
+        os.replace(tmp, CAMERA_SETTING)
     if reload and get_mediamtx_running():
         generate_mediamtx_config()  # MediaMTX reloads a changed file by itself
         return True, "Camera saved; an SRT camera reconnects with the new setting"
@@ -661,6 +722,36 @@ _input_bytes = {}   # camera -> (monotonic, bytes received) for the bitrate
 _srt_stats = {}     # camera -> (packets received, packets lost) at the last look
 SOURCE_PROTOCOLS = {"rtmpConn": "rtmp", "rtmpSource": "rtmp", "srtConn": "srt", "srtSource": "srt",
                     "rtspSession": "rtsp", "rtspsSession": "rtsp", "webRTCSession": "webrtc"}
+
+
+_recovery = camera_recovery.Recovery(CAMERA_IDS)
+sync_monitor = camera_sync.Monitor(RTSP_BASE, _recovery.generations)
+
+
+def _observe_inputs():
+    samples = {}
+    for cam in CAMERA_IDS:
+        if _camera_status.get(cam) and cam in _input_bytes:
+            video = bool(_inputs.get(cam, {}).get("codec") or VIDEO_CODECS.intersection(_camera_tracks.get(cam, ())))
+            samples[cam] = (_camera_source.get(cam) or "unknown", _input_bytes[cam][1], video)
+    changed = _recovery.update(samples, time.monotonic())
+    if changed:
+        camera_control.media_changed(changed)
+    if sync_monitor.expire():
+        logger.info("Camera timing measurement stopped: not used")
+
+
+def camera_readiness():
+    reports, bindings = camera_control.recovery_inputs()
+    eligible = director_cameras()
+    tracking = {c for c, info in _camera_info.items() if info.get("mount") == "tracking"
+                and info["shot_policy"]["tracking"] != "stationary"}
+    rows = _recovery.snapshot(time.monotonic(), reports, bindings, falcon_cameras.status(), tracking, eligible)
+    for cam, row in rows.items():
+        problem = policies.restriction(_camera_info[cam]["shot_policy"], reports.get(cam, {}))
+        if row["eligible"] and problem:
+            row.update(eligible=False, state="checking", reason=problem)
+    return rows
 
 
 def _note_input(p, now):
@@ -763,9 +854,11 @@ def generate_mediamtx_config():
         "authInternalUsers": [
             {"user": CAMERA_USER, "pass": password, "ips": [], "permissions": camera_publish}
             if password else {"user": "any", "ips": [], "permissions": camera_publish},
-            {"user": "any", "ips": [], "permissions": [{"action": "read"}]},
+            {"user": "any", "ips": [], "permissions": [
+                {"action": "read", "path": f"~^(program|final|monitor|{cameras})(_preview)?$"}]},
             {"user": "any", "ips": ["127.0.0.1", "::1"], "permissions": [
-                {"action": "api"}, {"action": "publish", "path": f"~^(program|final|monitor|{cameras})(_preview)?$"}]},
+                {"action": "api"}, {"action": "read", "path": "aligned"},
+                {"action": "publish", "path": f"~^(program|final|aligned|monitor|{cameras})(_preview)?$"}]},
         ],
         # A camera reconnecting after a Wi-Fi drop replaces its own stale session at once
         # (otherwise it is refused until MediaMTX times the dead one out).
@@ -790,6 +883,7 @@ def generate_mediamtx_config():
     else:
         program["alwaysAvailableTracks"] = [
             {"codec": "H264"}, {"codec": "MPEG4Audio", "sampleRate": 48000, "channelCount": 2}]
+    config["paths"]["aligned"] = {"overridePublisher": False}
     config["paths"]["program"] = program
     config["paths"]["final"] = {"overridePublisher": True}  # the encoder's finished picture
     # The live mix without the microphones, for the operator's headset (no own-voice echo).
@@ -1414,6 +1508,11 @@ def _camera_input(path, audio_only=False):
         return options + ["-probesize", "500000", "-analyzeduration", "500000", "-allowed_media_types", "audio"] + _input(path)
     if _relay_uses_nvenc() and _NVDEC:
         options += ["-hwaccel", "cuda"]  # decode on the GPU; frames come back for the filters
+    if path == "aligned":
+        # No B frames on this local feed. Frame threading would queue up to
+        # sixteen pictures before the relay hands one to its filters.
+        return ["-thread_queue_size", "64", "-threads", "1", "-flags", "low_delay",
+                "-filter_complex_threads", "2"] + _synced_input(path, "rtmp", ("200000", "100000"))
     return options + _synced_input(path, _reader(_camera_tracks.get(path) or []))
 
 
@@ -1614,7 +1713,7 @@ def _relay_command(cam, wanted, replay=None):
             missing.add(channel)
             notes.append("USB microphone unavailable")
     warning = "; ".join(notes)
-    if not sources and missing and "audio" in tracks and cam not in wanted:
+    if not sources and missing and "audio" in tracks and cam not in wanted and cam != "aligned":
         sources.append((cam, "0:a:0", 0.0))
         warning += f"; using {cam} audio"
     elif not sources and missing:
@@ -1631,13 +1730,21 @@ def _relay_command(cam, wanted, replay=None):
         mic = channel.startswith("usb:")
         # A USB microphone is heard at once, the camera picture arrives a second or two
         # later: the delay lines the commentary up with the picture.
-        delay = f"adelay=delays={_mic_delay_ms}:all=1," if mic and _mic_delay_ms else ""
+        mic_delay = _mic_delay_ms
+        if mic and cam == "aligned" and sync_monitor.switcher:
+            mic_delay += round(1000 * sync_monitor.switcher.delay)
+        delay = f"adelay=delays={mic_delay}:all=1," if mic and mic_delay else ""
         # The gate works on the mic's own level, before its fader.
         gate = f"agate@{_gate_name(name)}={_gate_options()}," if mic else ""
         # The headset monitor gets every source except the microphones.
         split = f",asplit=2[{name}][{name}x]" if not mic else f"[{name}]"
         # The sound of a camera whose picture this relay shows starts where that picture does.
         join = _join(True) if int(pad.split(":")[0]) in pictured else ""
+        if channel == "aligned":
+            # The relay AAC encoder inserts one priming block. On this CFR path
+            # we do not use the normal fps filter's PICTURE_START adjustment.
+            trim = JOIN_TRIM + 1024 / 48000
+            join = f"atrim=start={trim},asetpts=PTS-{trim}/TB,"
         parts.append(f"[{pad}]{delay}{join}aresample=48000:async=1,aformat=sample_fmts=fltp:channel_layouts=stereo,"
                      f"{gate}volume@{name}={0.0 if _muted else _db_to_volume(gain):.4f}{split}")
         labels.append(f"[{name}]")
@@ -1655,13 +1762,20 @@ def _relay_command(cam, wanted, replay=None):
     if replay:  # the recording's own scoreboard is in the replay picture
         parts.append(_replay_filter(width, height, replay))
     else:
-        video = _video_filters(width, height, secondary_index, layout)
+        if cam == "aligned":
+            # 30 fps is enforced below. Avoid an extra look-ahead frame on the
+            # constant-rate branch. FLV input alone can be misidentified as 25 fps.
+            video = [f"[0:v:0]{_join(False)}scale={width}:{height},setsar=1[vout]"]
+        else:
+            video = _video_filters(width, height, secondary_index, layout)
         video[-1] = video[-1][:-len("[vout]")] + f"[live];[live]{_scoreboard_filter(width, height)}[vout]"
         parts += video
     return cmd + ["-filter_complex", ";".join(parts), "-map", "[vout]", "-map", "[aout]",
+        *(["-r", "30"] if cam == "aligned" else []),
         *_relay_video_codec(), "-pix_fmt", "yuv420p", "-g", "30", "-b:v", bitrate,
         "-c:a", "aac", "-ar", "48000", "-ac", "2",
-        "-shortest", *_publish("program"),
+        "-shortest", *(["-max_interleave_delta", "1", "-flush_packets", "1"] if cam == "aligned" else []),
+        *_publish("program"),
         # The headset monitor: a failure here must never touch the program output.
         "-map", "[mon]", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
         "-f", "tee", f"[f=rtsp:rtsp_transport=tcp:onfail=ignore]{RTSP_BASE}/monitor"], \
@@ -1759,9 +1873,187 @@ BUSY = "A cut is already in progress"
 
 
 CUT_SOURCES = ("manual", "auto")
+_aligned = None  # switcher attached to the installed program relay
+_armed = None    # in-memory only, revoked on any change of production context
+_buffer_lock = threading.Lock()
 
 
-def switch_camera(cam_id, automatic=False, expected_stop=None, force=False, source="manual"):
+_disarm_reason = ""
+
+
+def disarm(reason="Operator control"):
+    global _armed, _disarm_reason
+    if _armed:
+        _disarm_reason = reason
+    _armed = None
+
+
+def production_status():
+    engine = sync_monitor.switcher
+    result = engine.status() if engine else {"running": False}
+    permit = _armed
+    result.update(attached=_aligned is not None, armed=permit is not None,
+                  approved=sorted(permit["angles"]) if permit else [],
+                  stopped_reason="" if permit else _disarm_reason,
+                  hold_s=max(0, round(_manual_cut_at + MANUAL_HOLD - time.monotonic(), 1)))
+    return result
+
+
+def buffer_action(action, profile="720p", delay=750):
+    """Prepare a separate local output. Only an explicit take puts it on program."""
+    global _aligned
+    with _buffer_lock:
+        engine = sync_monitor.switcher
+        if action == "prepare":
+            if _aligned or (engine and engine.thread.is_alive()):
+                raise ValueError("Stop the existing buffer first")
+            if profile not in ("720p", "1080p") or type(delay) is not int or not 300 <= delay <= 1500:
+                raise ValueError("Choose 720p or 1080p and a delay between 300 and 1500 ms")
+            sync = sync_monitor.status()
+            rows = sync.get("cameras", {})
+            if not any(r["state"] == "measured" for r in rows.values()):
+                raise ValueError("Calibrate the reference and another angle first")
+            lag = max((row.get("lag_ms", 0) for row in rows.values()), default=0)
+            delay = max(delay, lag + 150)
+            if delay > 1500:
+                raise ValueError("Camera delay exceeds the safe buffer size")
+            engine = aligned_switcher.Switcher(sync_monitor, RTMP_BASE+"/aligned",
+                                               *PROFILES[profile][:2], delay/1000, frames_path=aligned_frames.path())
+            sync_monitor.switcher = engine
+            engine.thread.start()
+        elif action == "take":
+            if not engine or _aligned or engine.done.is_set() or engine.frames < 60:
+                raise ValueError("Wait for the local output to warm up")
+            if _replay or _layout["mode"] != "single":
+                raise ValueError("Return to a single live angle before taking aligned video")
+            if _follow or any(_mix[c]["on"] for c in MATCH_CAMERAS if c != engine.reference):
+                raise ValueError("Turn off Follow and use only the reference camera for field sound, or mute camera inputs")
+            ok, reason = switch_camera(engine.current, force=True, attach=engine)
+            if not ok:
+                raise ValueError(reason)
+        elif action in ("detach", "stop"):
+            disarm()
+            if _aligned:
+                ok, reason = switch_camera(_active_camera, force=True, detach=True)
+                if not ok:
+                    raise ValueError("Keep the buffer running until a regular angle is available. " + reason)
+            if action == "stop" and engine:
+                engine.stop()
+                sync_monitor.switcher = None
+        else:
+            raise ValueError("Unknown buffer action")
+    return production_status()
+
+
+def shot_settings():
+    with _lock:
+        return {c: dict(v) for c, v in _camera_info.items() if c in MATCH_CAMERAS}
+
+
+def _auto_signatures():
+    return {c: (v["mount"], v["wide"], v["shot_role"], dict(v["shot_policy"]))
+            for c, v in _camera_info.items() if c in MATCH_CAMERAS}
+
+
+def arm_director(group, mapped):
+    global _armed
+    engine = _aligned
+    if (not engine or engine.done.is_set() or _pending_camera or _replay or _layout["mode"] != "single"
+            or not get_active_camera()):
+        raise ValueError("Take the aligned program in single-camera mode first")
+    ready = camera_readiness()
+    signatures = _auto_signatures()
+    rows = sync_monitor.status().get("cameras", {})
+    angles = {c: (ready[c]["generation"], rows[c]["clock_id"]) for c, v in signatures.items()
+              if v[3]["selection"] == "auto" and ready[c]["eligible"] and engine.ready.get(c)
+              and rows.get(c, {}).get("state") in ("reference", "measured")}
+    wide = signatures[engine.reference]
+    if len(angles) < 2 or engine.reference not in angles or wide[:3] != ("fixed", True, "tactical"):
+        raise ValueError("Allow Auto on a fixed tactical wide reference and at least one other ready camera")
+    if _active_camera not in angles:
+        raise ValueError("Select an approved angle before arming")
+    if (not set(angles) <= set(mapped) or any(signatures[c][0] != "fixed" for c in angles)
+            or not group_matches(engine, angles, group) or _active_camera != engine.current):
+        raise ValueError("Confirm fresh aligned analysis and pitch maps for all Auto angles")
+    reports, _ = camera_control.recovery_inputs()
+    zoom = {c: reports.get(c, {}).get("zoom") for c in angles}
+    if any((reports.get(c, {}).get("control") or {}).get("tracking") for c in angles):
+        raise ValueError("Stop tracking and check fixed views before arming")
+    _armed = dict(engine=engine, angles=angles, settings=signatures, zoom=zoom)
+
+
+def group_matches(engine, angles, group):
+    return (group and group.get('session') == engine.session
+            and 0 <= time.monotonic() - group['mono'] < .75
+            and all(group['tokens'].get(c) == token for c, (_, token) in angles.items()))
+
+
+def auto_angles(group):
+    permit = _armed
+    if not permit:
+        return set()
+    engine = permit["engine"]
+    if (engine is not _aligned or engine.done.is_set() or not get_active_camera()
+            or not group_matches(engine, permit["angles"], group) or _replay or _layout["mode"] != "single"
+            or _auto_signatures() != permit["settings"] or _active_camera not in permit["angles"]):
+        disarm("Program, clock or analysis changed")
+        return set()
+    reports, _ = camera_control.recovery_inputs()
+    ready = camera_readiness()
+    clocks = sync_monitor.status().get("cameras", {})
+    for cam, (generation, clock) in permit["angles"].items():
+        report = reports.get(cam, {})
+        if (not engine.ready.get(cam) or report.get("zoom") != permit["zoom"][cam]
+                or (report.get("control") or {}).get("tracking") or not ready[cam]["eligible"] or ready[cam]["generation"] != generation
+                or clocks.get(cam, {}).get("clock_id") != clock
+                or clocks[cam]["state"] not in ("reference", "measured")):
+            disarm(f"Check framing, health and timing for {cam}")
+            return set()
+    return set(permit["angles"])
+
+
+def director_take(cam, group):
+    expires = group["mono"] + .75
+    permit = _armed
+    if not permit or cam not in auto_angles(group) or time.monotonic() >= expires:
+        return False, "Director approval expired"
+    return switch_camera(cam, source="auto", permit=permit, expires=expires)
+
+
+def _fast_cut(engine, cam, generation, permit, expires):
+    global _active_camera, _layout, _cut_seconds, _cut_source
+    automatic = permit is not None
+    def allowed():
+        if generation != _generation or _aligned is not engine or _replay or _layout["mode"] != "single":
+            return False
+        if not automatic:
+            return True
+        generations = _recovery.generations()
+        return (permit is _armed and permit["engine"] is engine and cam in permit["angles"] and time.monotonic() < expires and
+                time.monotonic() - _manual_cut_at >= MANUAL_HOLD and
+                all(pair == (generations.get(c), engine.tokens.get(c)) and engine.ready.get(c)
+                    for c, pair in permit["angles"].items()))
+    if not allowed():
+        return False, SUPERSEDED
+    ok, message = engine.take(cam, allowed)
+    if ok:
+        with _lock:
+            if _aligned is not engine or _replay:
+                return False, SUPERSEDED
+            _active_camera = cam
+            _layout = {**_layout, "main": cam}
+            _cut_source = "auto" if automatic else "manual"
+            _cut_seconds = (engine.cut_ms[-1] if engine.cut_ms else 0)/1000
+        _log_cut()
+        _save_program(cam)
+        armed = _armed
+        if armed and cam not in armed["angles"]:
+            disarm()
+    return ok, message
+
+
+def switch_camera(cam_id, automatic=False, expected_stop=None, force=False, source="manual",
+                  attach=None, detach=False, permit=None, expires=0):
     """The one entry point for cuts. Operator cuts supersede any cut in flight. Automatic
     (supervisor) cuts never wait and never supersede an operator. An operator cut to the
     camera that is already on air changes nothing (a double tap must not rebuild the
@@ -1774,6 +2066,11 @@ def switch_camera(cam_id, automatic=False, expected_stop=None, force=False, sour
         return False, "Invalid cut source"
     if source == "auto" and cam_id not in MATCH_CAMERAS:
         return False, "An automatic cut may only choose a match camera"
+    if source == "auto" and (not permit or permit is not _armed or _pending_camera or _replay):
+        return False, "Automatic directing is not armed for this request"
+    feed = camera_readiness()[cam_id] if source == "auto" else None
+    if feed and not feed["eligible"]:
+        return False, feed["reason"] if feed["state"] != "ready" else "This shot role is manual only"
     if source == "auto" and time.monotonic() - _manual_cut_at < MANUAL_HOLD:
         return False, "The operator cut a moment ago"
     with _lock:
@@ -1781,19 +2078,38 @@ def switch_camera(cam_id, automatic=False, expected_stop=None, force=False, sour
             return False, SUPERSEDED
         if not get_mediamtx_running():
             return False, "MediaMTX is not ready"
+        if source == "auto" and (_pending_camera or permit is not _armed or time.monotonic() >= expires):
+            return False, SUPERSEDED
+        if source == "manual" and not automatic:
+            _manual_cut_at = time.monotonic()
         if (not automatic and not force and _pending_camera is None
                 and cam_id == _active_camera and get_active_camera() == cam_id):
             return True, f"Camera {cam_id} is already on air"
         if not automatic:
             _generation += 1
             _pending_camera = cam_id
-            _cut_source = source
-            if source == "manual":
-                _manual_cut_at = time.monotonic()
+
         generation = _generation
     if not _switch_lock.acquire(blocking=not automatic):
         return False, BUSY
     try:
+        engine = _aligned
+        if attach:
+            return _replace_relay(cam_id, generation, aligned=attach)
+        if (engine and not detach and not force and not automatic and not engine.done.is_set()
+                and cam_id in engine.ready and not _replay and _layout["mode"] == "single"):
+            if permit is not None:
+                return _fast_cut(engine, cam_id, generation, permit, expires)
+            # The operator's cut always goes through: frame-accurate when the angle is
+            # aligned, otherwise as a regular cut (which leaves the synchronised program).
+            if engine.ready.get(cam_id):
+                ok, message = _fast_cut(engine, cam_id, generation, None, 0)
+                if ok or message == SUPERSEDED:
+                    return ok, message
+            logger.info("Cut to %s outside the synchronised program", cam_id)
+            return _replace_relay(cam_id, generation)
+        if feed:
+            return False, "Aligned program unavailable"
         return _replace_relay(cam_id, generation)
     finally:
         _switch_lock.release()
@@ -1802,7 +2118,8 @@ def switch_camera(cam_id, automatic=False, expected_stop=None, force=False, sour
                 _pending_camera = None
 
 
-def _replace_relay(cam_id, generation):
+def _replace_relay(cam_id, generation, aligned=None):
+    global _aligned, _cut_source
     global _relay_proc, _active_camera, _relay_channels, _relay_missing, _audio_warning
     global _relay_failures, _relay_profile, _relay_muted, _relay_secondary, _layout_warning, _layout, _replay
     global _relay_sources
@@ -1816,7 +2133,15 @@ def _replace_relay(cam_id, generation):
     sessions = dict(_camera_source)
     try:
         # Probe and validate before disturbing the current publisher.
-        cmd, channels, missing, warning, secondary, video_warning = _relay_command(cam_id, wanted)
+        if aligned:
+            if aligned.done.is_set() or not aligned.ready.get(cam_id) or _layout["mode"] != "single":
+                raise ValueError("The aligned feed is not ready")
+            wanted = {("aligned" if c == aligned.reference else c): gain for c, gain in wanted.items()}
+            cmd, channels, missing, warning, secondary, video_warning = _relay_command("aligned", wanted)
+            if "aligned" in channels:
+                channels[aligned.reference] = channels.pop("aligned")
+        else:
+            cmd, channels, missing, warning, secondary, video_warning = _relay_command(cam_id, wanted)
     except Exception as exc:
         if current():
             _set_error("relay", str(exc))
@@ -1829,7 +2154,7 @@ def _replace_relay(cam_id, generation):
     _await_retired()
     candidate, problem = _take_over(cmd, current)
     if candidate is None and _relay_nvenc_failed(problem):
-        return _replace_relay(cam_id, generation)
+        return _replace_relay(cam_id, generation, aligned)
     if candidate is None:
         if problem != SUPERSEDED:
             _set_error("relay", problem)
@@ -1838,12 +2163,16 @@ def _replace_relay(cam_id, generation):
         installed = current()
         ended_replay = installed and _replay is not None
         if installed:
+            _aligned = aligned
+            disarm()
+            if _pending_camera:
+                _cut_source = "manual"
             _replay, _relay_slot, _relay_zmq = None, slot, _slot_zmq(slot)
             if _relay_proc is old:
                 _relay_proc = None
             _relay_proc, _active_camera, _relay_profile = candidate, cam_id, profile
             used = {cam_id, secondary, *(c for c in channels if c in CAMERA_IDS)} - {None}
-            _relay_sources = {c: sessions.get(c) for c in used}
+            _relay_sources = {} if aligned else {c: sessions.get(c) for c in used}
             _relay_channels, _relay_missing, _audio_warning = channels, missing, warning
             _relay_muted = set(channels) if _muted else set()
             _relay_secondary, _layout_warning = secondary, video_warning
@@ -1917,6 +2246,8 @@ def play_replay(seconds=10, speed=1.0, marker=None, pre=8.0, post=4.0, start=Non
 
 
 def _install_replay(generation, camera, replay):
+    global _aligned
+    disarm()
     global _relay_proc, _relay_channels, _relay_missing, _relay_muted, _audio_warning
     global _relay_secondary, _replay, _relay_zmq, _relay_slot
     current = lambda: generation == _generation
@@ -1941,6 +2272,7 @@ def _install_replay(generation, camera, replay):
     with _lock:
         installed = current()
         if installed:
+            _aligned = None
             _relay_proc, _relay_channels, _relay_missing = candidate, channels, missing
             _relay_slot, _relay_zmq = slot, _slot_zmq(slot)
             _relay_muted = set(channels) if _muted else set()
@@ -2167,6 +2499,17 @@ def _iso_bytes_per_hour():
     return total
 
 
+def log_director(event):
+    with _lock:
+        session = _recording if _want_record else None
+    if not session:
+        return
+    clocks = sync_monitor.status().get("cameras", {})
+    fields = ("clock_id", "state", "generation", "pts", "time_base", "p95_ms", "drift_ppm")
+    event["clocks"] = {c: {k: row.get(k) for k in fields} for c, row in clocks.items()}
+    recordings.director_event(session, event)
+
+
 def _log_cut(source=None):
     """Write what is on air to the session's cut log when it changed: the operator's cuts
     are the reference the auto-director is tested against."""
@@ -2198,6 +2541,32 @@ def _log_cut(source=None):
 _camera_noted = {}        # camera -> (session, description) last written to the session file
 
 
+ALIAS_KEY = BASE / "data/alias-key"
+_alias_secret = None
+
+
+def _alias_key():
+    """A random key that stays on this machine: recordings can tell devices apart by their
+    alias, but the alias cannot be turned back into a phone or Falcon id (a Falcon id has only
+    six hex digits: a plain hash of it is guessed at once)."""
+    global _alias_secret
+    if _alias_secret is None:
+        try:
+            secret = ALIAS_KEY.read_bytes()
+        except OSError:
+            secret = b""
+        if len(secret) < 32:
+            secret = os.urandom(32)
+            try:
+                ALIAS_KEY.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with os.fdopen(os.open(ALIAS_KEY, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as out:
+                    out.write(secret)
+            except OSError:  # aliases then change with the next start; never stop a recording
+                logger.warning("Cannot save %s", ALIAS_KEY)
+        _alias_secret = secret
+    return _alias_secret
+
+
 def _camera_source_info(cam):
     """What is in a camera slot right now: its settings, the phone app that reports for it
     and the stream that arrives. Written into the recording, so the files can be told apart
@@ -2209,7 +2578,13 @@ def _camera_source_info(cam):
         report = camera_control.get_reports().get(cam) or {}
     except Exception:  # never let a status detail stop a recording
         report = {}
+    direct = falcon_cameras.assigned(cam)
+    identity = {"falcon": direct["id"]} if direct else report.get("device", {})
+    aliases = {key: hmac.new(_alias_key(), value.encode(), hashlib.sha256).hexdigest()[:16]
+               for key, value in identity.items()}
     return {"label": info["label"], "position": info["position"], "mount": info["mount"],
+            "device_aliases": aliases,
+            "shot_role": info["shot_role"], "shot_policy": info["shot_policy"], "wide": info["wide"],
             "quality": info["quality"], "app": report.get("app"), "app_mode": report.get("mode"),
             "protocol": arriving.get("protocol") or info["protocol"], "codec": arriving.get("codec") or None,
             "width": arriving.get("width"), "height": arriving.get("height"),
@@ -2928,11 +3303,14 @@ def stop_recording():
 
 
 def _stop_all(finalize=True):
+    global _aligned
+    disarm()
     global _want_stream, _relay_proc, _active_camera, _generation
     global _state, _started_at, _pending_camera, _encoder_proc
     global _relay_channels, _relay_missing, _relay_muted, _stop_generation, _relay_secondary, _layout_warning
     global _recorder_proc, _want_record, _recording, _record_warning, _replay, _relay_zmq, _last_camera
     with _lock:
+        _aligned = None
         _last_camera = (_replay or {}).get("camera") or _active_camera or _last_camera
         ended_replay, _replay = _replay is not None, None
         _want_stream = False
@@ -2965,7 +3343,7 @@ def _stop_all(finalize=True):
 def _supervise_relay(now):
     """Restart a dead relay with backoff, and restore the chosen commentary source after
     a degraded relay once that source is available again. Never holds _lock while slow."""
-    global _relay_proc, _relay_failures, _relay_retry_at, _restore_check_at
+    global _relay_proc, _relay_failures, _relay_retry_at, _restore_check_at, _aligned
     with _lock:
         if _replay:
             return  # the replay watcher returns to the live camera
@@ -2978,11 +3356,18 @@ def _supervise_relay(now):
         dead = relay and (relay.poll() is not None or stalled or
                           (not relay.healthy() and now - relay.launched > 15))
         if dead:
+            _aligned = None
+            disarm()
             _relay_proc = None
     if dead:
         _kill_process(relay)
         relay = None
     if not camera:
+        return
+    aligned = _aligned
+    if aligned and aligned.done.is_set() and _camera_status.get(camera):
+        disarm()
+        switch_camera(camera, automatic=True)
         return
     if (relay is not None and relay.healthy() and _pending_camera is None
             and now - _error_since.get("relay", now) > 10):
@@ -3029,6 +3414,7 @@ def _supervise_once():
         _camera_status = {c: paths.get(c, False) for c in CAMERA_IDS}
         _camera_status["program"] = paths.get(program_path(), False)
         _status_failures = 0
+        _observe_inputs()
         _update_srt_stats()
     except (requests.RequestException, ValueError, KeyError):
         # One missed answer from a running MediaMTX is not a camera outage: keep the last
@@ -3036,6 +3422,8 @@ def _supervise_once():
         _status_failures += 1
         if _status_failures >= 2 or not get_mediamtx_running():
             _camera_status = {c: False for c in CAMERA_IDS + ["program"]}
+            if not get_mediamtx_running():  # only a stopped server ends the cameras' connections
+                _observe_inputs()
     if any(_camera_status.get(c) and not before.get(c) for c in CAMERA_IDS):
         # A camera (re)connected: put it back on air right away, not after an old backoff.
         _relay_failures, _relay_retry_at = 0, 0.0

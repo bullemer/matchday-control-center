@@ -125,12 +125,21 @@ class CutSourceTests(EngineStateCase):
         self.stack.enter_context(patch.object(m, '_cut_source', 'manual'))
         self.replace = self.stack.enter_context(patch.object(m, '_replace_relay', return_value=(True, 'ok')))
 
+    def test_manual_role_blocks_auto_but_accepts_operator(self):
+        ready = {'cam2': {'eligible': False, 'state': 'ready', 'reason': 'Input stable'}}
+        with patch.object(m, 'camera_readiness', return_value=ready):
+            self.assertEqual(m.switch_camera('cam2', source='auto'), (False, 'Automatic directing is not armed for this request'))
+            self.replace.assert_not_called()
+            self.assertTrue(m.switch_camera('cam2', source='manual')[0])
+
     def test_auto_director_only_picks_match_cameras(self):
         ok, message = m.switch_camera('cam5', source='auto')
         self.assertFalse(ok)
         self.assertIn('match camera', message)
-        self.assertTrue(m.switch_camera('cam3', source='auto')[0])
-        self.assertEqual(m.get_stream_status()['cut_source'], 'auto')
+        ready = {'cam3': {'eligible': True, 'generation': 1}}
+        with patch.object(m, 'camera_readiness', return_value=ready):
+            self.assertFalse(m.switch_camera('cam3', source='auto')[0])
+        self.replace.assert_not_called()
 
     def test_manual_cut_holds_off_the_auto_director(self):
         self.assertTrue(m.switch_camera('cam2')[0])
@@ -264,6 +273,16 @@ class IsoStoreTests(EngineStateCase):
 class CameraApiTests(unittest.TestCase):
     setUp, post = ApiTests.setUp, ApiTests.post  # its login and client, not its tests
 
+    def test_shot_role_api(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(m, '_camera_info', {}), \
+                patch.object(m, 'CAMERA_SETTING', Path(tmp) / 'cameras.json'):
+            for bad in ('unknown', 12, None, 'left_goal_extra'):
+                self.assertEqual(self.post('/api/cameras/cam1', {'shot_role': bad}).status_code, 400)
+            self.assertEqual(self.post('/api/cameras/cam5', {'shot_role': 'main'}).status_code, 400)
+            response = self.post('/api/cameras/cam1', {'shot_role': 'right_goal'})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.get_json()['cameras'][0]['shot_role'], 'right_goal')
+
     def test_camera_names_api(self):
         import app as a
         with patch.object(a, 'set_camera_info', return_value=(True, 'Camera saved')) as save:
@@ -272,13 +291,28 @@ class CameraApiTests(unittest.TestCase):
             save.assert_called_once()
         self.assertEqual(self.post('/api/cameras/cam9', {'label': 'x'}).status_code, 404)
 
+    def test_device_alias_needs_the_local_key(self):
+        import hashlib
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(m, 'ALIAS_KEY', Path(folder) / 'alias-key'), patch.object(m, '_alias_secret', None), \
+                patch.object(m.falcon_cameras, 'assigned', return_value={'id': 'Xbt-F-0a1b2c'}):
+            alias = m._camera_source_info('cam1')['device_aliases']['falcon']
+            self.assertEqual(len(alias), 16)
+            self.assertNotEqual(alias, hashlib.sha256(b'Xbt-F-0a1b2c').hexdigest()[:16])
+            self.assertEqual((Path(folder) / 'alias-key').stat().st_mode & 0o777, 0o600)
+            # Same machine, same alias, also after a restart.
+            with patch.object(m, '_alias_secret', None):
+                self.assertEqual(m._camera_source_info('cam1')['device_aliases']['falcon'], alias)
+
     def test_switch_accepts_new_cameras_and_cut_source(self):
         import app as a
         with patch.object(a, 'switch_camera', return_value=(True, 'ok')) as cut:
             self.assertEqual(self.post('/api/switch/cam6', {}).status_code, 200)
             cut.assert_called_with('cam6', source='manual')
-            self.post('/api/switch/cam4', {'source': 'auto'})
-            cut.assert_called_with('cam4', source='auto')
+            self.assertEqual(self.post('/api/switch/cam4', {'source': 'auto'}).status_code, 400)
+            cut.assert_called_once()
         self.assertEqual(self.post('/api/switch/cam7', {}).status_code, 400)
 
 
@@ -575,6 +609,32 @@ class MountSettingTests(unittest.TestCase):
         self.enterContext(patch.object(m, 'CAMERA_SETTING', Path(tmp.name) / 'cameras.json'))
         self.enterContext(patch.object(m, '_camera_info', {}))
         self.enterContext(patch.object(m, 'get_mediamtx_running', return_value=False))
+
+    def test_migrate_and_preserve_roles_across_mount_change(self):
+        m.CAMERA_SETTING.write_text(json.dumps({'cam1': {'wide': True, 'label': 'Pitch'},
+                                               'cam2': {'wide': True}, 'cam5': {'shot_role': 'main'}}))
+        m.load_camera_setting()
+        self.assertEqual(m._camera_info['cam1']['shot_role'], 'tactical')
+        self.assertEqual(m._camera_info['cam5']['shot_role'], 'mobile')
+        self.assertEqual(m._camera_info['cam3']['shot_role'], 'unassigned')
+        self.assertFalse(m._camera_info['cam2']['wide'])
+        self.assertTrue(m.set_camera_info('cam2', shot_role='left_goal')[0])
+        self.assertTrue(m.set_camera_info('cam2', mount='tracking')[0])
+        m.load_camera_setting()
+        self.assertEqual(m._camera_info['cam1']['label'], 'Pitch')
+        self.assertEqual(m._camera_source_info('cam2')['shot_role'], 'left_goal')
+        self.assertTrue(m._camera_source_info('cam1')['wide'])
+
+    def test_manual_roles_never_eligible_for_wide_or_director(self):
+        for role in ('mobile', 'close_up'):
+            m.set_camera_info('cam1', shot_role='main', wide=True)
+            self.assertFalse(m.set_camera_info('cam1', shot_role=role, wide=True)[0])
+            self.assertIn('cam1', m.director_cameras())
+            self.assertTrue(m.set_camera_info('cam1', shot_role=role)[0])
+            self.assertFalse(m.set_camera_info('cam1', wide=True)[0])
+            m.load_camera_setting()
+            self.assertFalse(m._camera_info['cam1']['wide'])
+            self.assertEqual(m.director_cameras(), {'cam2', 'cam3', 'cam4'})
 
     def test_mount_and_one_wide_camera(self):
         cams = {c['id']: c for c in m.get_cameras()}

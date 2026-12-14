@@ -59,6 +59,9 @@ a.switch_camera=lambda camera, source='manual': (False,'Camera unavailable')
 import media_engine as m
 m.meter_status=lambda: {'audio_on_air':['cam1'], 'active_camera':None, 'live':bool(streams['live'])}
 m.CAMERA_SETTING=Path(tempfile.mkdtemp())/'cameras.json'
+a.camera_identity.load(m.CAMERA_SETTING.with_name('camera-bindings.json'))
+a.falcon_cameras.SETTING=m.CAMERA_SETTING.with_name('falcon-cameras.json')
+a.falcon_cameras._assigned={}
 m.get_mediamtx_running=lambda: False
 # The app module imported these by name: patch its copies too, or a test could rewrite the
 # configuration of a real MediaMTX running on this laptop.
@@ -70,7 +73,8 @@ a.get_camera_inputs=lambda: {'cam1':{'protocol':'srt','codec':'H265','width':192
 phone={'battery':64.0,'charging':False,'temp_c':38.0,'thermal':'none','headroom':None,'zoom':0.6,'zoom_min':0.6,
        'zoom_max':10.0,'remote_zoom':True,'mode':'fixed','app':'chameleon-stream test','age_s':1.0,'warning':'','zoom_target':None}
 zoom_calls=[]
-a.camera_control.get_reports=lambda: {'cam1':dict(phone)}
+read_reports=a.camera_control.get_reports
+a.camera_control.get_reports=lambda: {'cam1':dict(phone), **read_reports()}
 def fake_zoom(cam, zoom=None, step=None, wide=False):
     zoom_calls.append([cam, zoom, step, wide])
     phone['zoom']=0.6 if wide else round(phone['zoom']*1.25**(step or 0),2) if step else zoom

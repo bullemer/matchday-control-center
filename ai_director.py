@@ -20,6 +20,8 @@ import camera_control
 import director_scoring
 import follow_experiment
 import follow_rating
+import aligned_frames
+import play_state
 import media_engine
 import pitch_map
 
@@ -112,6 +114,8 @@ def configure(enabled=None, fps=None, suggest=None):
             _settings["suggest"] = suggest
         _save_settings()
         want = _settings["enabled"]
+    if restart or not want or suggest is False:
+        media_engine.disarm()
     if want:
         if restart:
             _stop_worker()
@@ -123,7 +127,7 @@ def configure(enabled=None, fps=None, suggest=None):
 
 def _command():
     return [str(VENV_PYTHON), str(WORKER), "--cams", ",".join(match_cameras()),
-            "--fps", str(_settings["fps"]), "--out", str(OUT), "--models", str(MODELS),
+            "--aligned", str(aligned_frames.path()), "--fps", str(_settings["fps"]), "--out", str(OUT), "--models", str(MODELS),
             "--fences", str(OUT / "fences.json"), "--pitch", str(OUT / "pitch.json")]
 
 
@@ -291,6 +295,7 @@ def set_pitch_map(cam, points):
         else:
             _pitch["cams"].pop(cam, None)
         _save_pitch()
+        media_engine.disarm()
     sync_fences()
     return clean
 
@@ -306,6 +311,7 @@ def set_pitch_size(data):
                 raise ValueError(f"{cam}: {exc}")
         _pitch["pitch"] = pitch
         _save_pitch()
+        media_engine.disarm()
     sync_fences()
     return pitch
 
@@ -382,6 +388,7 @@ def _supervise():
         if not enabled:
             break
         if proc is None or proc.poll() is not None:
+            media_engine.disarm()
             if proc is not None:
                 _last_error = (proc.error or f"worker exited with code {proc.poll()}").strip()[-400:]
                 _restarts += 1
@@ -403,9 +410,10 @@ def _supervise():
         except Exception:
             log.exception("Cannot sync the field fences")
         try:
-            _update_suggestion()
+            _update_suggestion(direct=True)
             _rate_followers()
         except Exception:  # a status hiccup must never stop the supervisor
+            media_engine.disarm()
             log.exception("AI Director suggestion failed")
         _stop.wait(1.0)
 
@@ -429,29 +437,91 @@ def _rate_followers(now=None):
 SUGGEST_LOG = "suggestions.csv"
 
 
-def _update_suggestion(now=None):
+def _ready_scores(state):
+    """A fresh worker heartbeat alone cannot establish that an individual reader is advancing."""
+    readiness = media_engine.camera_readiness()
+    now = time.time()
+    return {c: v["score"] for c, v in state.get("cams", {}).items()
+            if readiness.get(c, {}).get("eligible") and v.get("online")
+            and not (v.get("quality") or {}).get("frozen")
+            and isinstance(v.get("score"), (int, float))
+            and isinstance(v.get("frame_t"), (int, float)) and 0 <= now - v["frame_t"] < 2.5}
+
+
+def _verified_views(state, ready):
+    if state.get("geometry") != pitch_map.revision(effective_pitch()):
+        return set()
+    return {c for c in ready if state["cams"][c].get("mapped")
+            and state["cams"][c].get("map_error") is not None
+            and state["cams"][c]["map_error"] <= 3}
+
+
+def arm():
+    global _suggestion
+    if not (_settings["enabled"] and _settings["suggest"] and _proc and _proc.poll() is None):
+        raise ValueError("Enable AI analysis and Suggest first")
+    state = _read_state()
+    mapped = _verified_views(state, _ready_scores(state))
+    media_engine.arm_director(state.get("aligned"), mapped)
+    with _lock:
+        _suggester.candidate = None
+        _suggester.current = None
+        _suggestion = None
+
+
+def _update_suggestion(now=None, direct=False):
     """Once a second: what is on air, and is another match camera clearly better?"""
     global _suggestion
     now = time.time() if now is None else now
     stream = media_engine.get_stream_status()
     on_air = stream.get("active_camera") or stream.get("selected_camera")
+    eligible = media_engine.director_cameras()
+    state = _read_state()
+    scores = _ready_scores(state)
+    group = state.get("aligned")
+    production = media_engine.production_status()
+    armed = production["armed"]
+    if group and (not 0 <= time.monotonic() - group["mono"] < .75 or
+                  state.get("geometry") != pitch_map.revision(effective_pitch())):
+        scores = {}
+    if armed:
+        approved = media_engine.auto_angles(group)
+        if not approved or not approved <= _verified_views(state, scores) or not _proc or _proc.poll() is not None:
+            media_engine.disarm("Check analysis freshness, pitch maps and frozen views")
+            approved = set()
+        scores = {c: s for c, s in scores.items() if c in approved}
+    scores, reasons = play_state.rank(scores, state, media_engine.shot_settings(), _pitch['pitch'], armed)
     with _lock:
         if on_air != _on_air["cam"]:
             _on_air.update(cam=on_air, since=now)
         if not _settings["suggest"] or not _settings["enabled"] or _state_age() >= STALE_S:
-            if _suggestion:
+            media_engine.disarm()
+            _suggester.candidate = None
+            if _suggester.current:
                 _log_finished(now, [_suggester._finish(now, "lead lost")])
             _suggestion = None
             return None
-        state = _read_state()
-        scores = {c: v["score"] for c, v in state.get("cams", {}).items()
-                  if v.get("online") and isinstance(v.get("score"), (int, float)) and c in match_cameras()}
         # The operator is composing: replay, a reporting camera on air, or a PiP / split layout.
-        blocked = bool((stream.get("replay") or {}).get("active") or on_air in media_engine.REPORT_CAMERAS
+        blocked = bool((stream.get("replay") or {}).get("active") or (on_air and on_air not in eligible)
                        or (stream.get("layout") or {}).get("mode", "single") != "single")
+        blocked |= bool(production["attached"] and production["hold_s"] > 0)
         _suggestion, finished = _suggester.update(now, scores, on_air, _on_air["since"], blocked)
         _log_finished(now, finished)
-        return _suggestion
+        item = _suggestion
+        if item:
+            item.update(reason=reasons.get(item["cam"], "Picture and action score"),
+                        tick=group.get("tick") if group else None,
+                        expires=item["since"] + _suggester.SHOW_MAX_S)
+    outcome = None
+    if direct and armed and item and group and item["on_air"] == on_air:
+        ok, message = media_engine.director_take(item["cam"], group)
+        outcome = {"taken": ok, "message": message}
+    if direct and group:
+        media_engine.log_director(dict(tick=group["tick"], session=group["session"], fps=30,
+            age_ms=round((time.monotonic()-group["mono"])*1000), geometry=state.get("geometry"),
+            scores=scores, reasons=reasons, play=state.get("play"), armed=armed, blocked=blocked,
+            on_air=on_air, suggestion=item, outcome=outcome, error_ms=production.get("error_ms")))
+    return item
 
 
 def _log_finished(now, finished):
@@ -472,12 +542,19 @@ def _log_finished(now, finished):
 def suggestion():
     """The current suggestion for the dashboard (None when off or nothing to suggest)."""
     with _lock:
-        return dict(_suggestion) if _suggestion and _settings["suggest"] else None
+        item = dict(_suggestion) if _suggestion and _settings["enabled"] and _settings["suggest"] else None
+    if not item or item.get("expires", float("inf")) <= time.time():
+        return None
+    state = _read_state()
+    if item.get("tick") is not None and (not live_play(state) or media_engine.production_status()["hold_s"]):
+        return None
+    return item if item["cam"] in _ready_scores(state) else None
 
 
 def ignore_suggestion():
     """The operator dismissed it: that camera rests for a while."""
     global _suggestion
+    media_engine.disarm()
     with _lock:
         done = _suggester.ignore(time.time())
         _suggestion = None
@@ -500,12 +577,14 @@ def start():
 
 
 def stop():
-    global _supervisor
+    global _supervisor, _suggestion
+    media_engine.disarm()
     _stop.set()
     if _supervisor:
         _supervisor.join(timeout=3)
         _supervisor = None
     with _lock:
+        _suggester.current = _suggester.candidate = _suggestion = None
         _stop_worker()
 
 
@@ -538,6 +617,19 @@ def _state_age():
     return time.time() - updated if isinstance(updated, (int, float)) else 1e9
 
 
+def live_play(state=None):
+    if not _settings["enabled"]:
+        return None
+    if state is None:
+        state = _read_state()
+    meta = state.get("aligned") or {}
+    engine = media_engine.sync_monitor.switcher
+    if (engine and not engine.done.is_set() and meta.get("session") == engine.session
+            and 0 <= time.monotonic() - meta.get("mono", -1e9) < .75):
+        return state.get("play")
+    return None
+
+
 def status():
     state = _read_state()
     updated = state.get("updated")
@@ -547,12 +639,15 @@ def status():
         fps = _settings["fps"]
         running = bool(_proc and _proc.poll() is None)
     fresh = running and age is not None and age < STALE_S
+    recommended = state.get("recommended")
     phase = state.get("phase") if fresh else ("starting" if running else ("crashed" if enabled and _last_error else "off"))
     return {
         "enabled": enabled, "fps": fps, "fps_choices": list(FPS_CHOICES), "phase": phase,
         "setup_problem": setup_problem(), "gpu": state.get("gpu") if fresh else None,
         "engine": state.get("engine") if fresh else None,
-        "busy": state.get("busy") if fresh else None, "recommended": state.get("recommended") if fresh else None,
+        "busy": state.get("busy") if fresh else None, "recommended": recommended if fresh and recommended in _ready_scores(state) else None,
+        "play": live_play(state) if fresh else None,
+        "production": media_engine.production_status(),
         "cameras": match_cameras(), "cams": state.get("cams", {}) if fresh else {},
         "error": _last_error if enabled else "", "restarts": _restarts,
         "fences": dict(_fences), "mounts": _mounts(),

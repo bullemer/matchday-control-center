@@ -25,6 +25,7 @@ from functools import wraps
 from flask import Flask, Response, jsonify, render_template, request, send_file
 import recordings
 import camera_control
+import camera_identity
 import follow_experiment
 import follow_rating
 import media_engine
@@ -251,6 +252,8 @@ def api_endpoint(f):
     def wrapper(*args, **kwargs):
         try:
             return f(*args, **kwargs)
+        except camera_identity.Conflict as exc:
+            return jsonify(ok=False, error=str(exc)), 409
         except (ValueError, TypeError) as exc:
             return jsonify(ok=False, error=str(exc)), 400
         except Exception as exc:
@@ -319,10 +322,20 @@ def api_camera_report(cam_id):
     if request.content_length and request.content_length > 4096:
         return jsonify(ok=False, error="Report too large"), 413
     data = request.get_json(silent=True)
-    if isinstance(data, dict) and isinstance(data.get("settings"), dict):
-        apply_phone_settings(cam_id, data["settings"])
+
+    def accept(device):
+        camera_identity.check(cam_id, device)
+        if isinstance(data.get("settings"), dict):
+            apply_phone_settings(cam_id, data["settings"])
+
+    def stored():
+        policy = next(c for c in get_cameras() if c["id"] == cam_id).get("shot_policy")
+        if policy:
+            camera_control.enforce(cam_id, ceiling=policy["max_zoom"] if policy["zoom"] == "limited" else None,
+                                   stationary=policy["tracking"] == "stationary")
+
     answer = camera_control.record_report(cam_id, data, tally=lambda: tally_state(cam_id),
-                                          config=lambda: phone_config(cam_id))
+                                          config=lambda: phone_config(cam_id), accept=accept, stored=stored)
     rating = follow_rating.summary(cam_id)
     if rating:
         answer["rating"] = rating   # Touchline: how well its picture kept play, last minute
@@ -338,11 +351,15 @@ def api_camera_still_upload(cam_id):
     password = camera_password()
     if password and not secrets.compare_digest(request.headers.get("X-Camera-Password", "").encode(), password.encode()):
         return jsonify(ok=False, error="Camera password required"), 401
+    installation = request.headers.get("X-Installation-ID")
+    epoch = camera_control.check_upload(cam_id, installation)
     if request.content_length is None or request.content_length > camera_control.STILL_MAX:
         return jsonify(ok=False, error="Picture too large"), 413
     request.max_content_length = camera_control.STILL_MAX  # the app-wide limit is for small JSON
-    camera_control.store_still(cam_id, request.get_data(), heading=request.headers.get("X-Heading-Deg"),
-                               fov=request.headers.get("X-Fov-Deg"), mount=request.headers.get("X-Pitch-Mount"))
+    jpeg = request.get_data()
+    camera_control.check_upload(cam_id, installation, epoch=epoch, commit=lambda: camera_control.store_still(
+        cam_id, jpeg, heading=request.headers.get("X-Heading-Deg"),
+        fov=request.headers.get("X-Fov-Deg"), mount=request.headers.get("X-Pitch-Mount")))
     return jsonify(ok=True)
 
 
@@ -360,6 +377,8 @@ def api_camera_recording_upload(cam_id):
     password = camera_password()
     if password and not secrets.compare_digest(request.headers.get("X-Camera-Password", "").encode(), password.encode()):
         return jsonify(ok=False, error="Camera password required"), 401
+    installation = request.headers.get("X-Installation-ID")
+    epoch = camera_control.check_upload(cam_id, installation)
     session = request.headers.get("X-Recording-Session", "")
     name = request.headers.get("X-Recording-File", "")
     if not _RECORDING_NAME.fullmatch(session) or not _RECORDING_NAME.fullmatch(name) \
@@ -387,7 +406,7 @@ def api_camera_recording_upload(cam_id):
                 handle.write(chunk)
         if written != size:
             return jsonify(ok=False, error="The upload broke off"), 400
-        os.replace(part, folder / name)
+        camera_control.check_upload(cam_id, installation, epoch=epoch, commit=lambda: os.replace(part, folder / name))
     finally:
         if part.exists():
             part.unlink()
@@ -604,8 +623,13 @@ def api_camera_zoom(cam_id):
     if cam_id not in CAMERA_IDS:
         return jsonify(ok=False, error=f"Unknown camera '{cam_id}'"), 404
     data = request.get_json()
-    target = camera_control.request_zoom(cam_id, zoom=data.get("zoom"), step=data.get("step"),
+    policy = next(c["shot_policy"] for c in get_cameras() if c["id"] == cam_id)
+    if policy["zoom"] == "locked":
+        raise ValueError("Dashboard zoom is locked for this slot")
+    limit = {"ceiling": policy["max_zoom"]} if policy["zoom"] == "limited" else {}
+    target = camera_control.request_zoom(cam_id, **limit, zoom=data.get("zoom"), step=data.get("step"),
                                          wide=data.get("wide") is True)
+    media_engine.disarm("Check framing after zoom")
     return jsonify(ok=True, zoom=target)
 
 
@@ -657,7 +681,12 @@ def api_camera_action(cam_id):
     if phone_config(cam_id)["mode"] != "gimbal":
         raise ValueError("Select the Tracking (XbotGo, gimbal) mount first")
     body = request.get_json(silent=True)
+    if isinstance(body, dict) and body.get("action") == "start_tracking":
+        policy = next(c["shot_policy"] for c in get_cameras() if c["id"] == cam_id)
+        if policy["tracking"] == "stationary":
+            raise ValueError("Tracking is disabled for this fixed shot")
     camera_control.request_action(cam_id, body.get("action") if isinstance(body, dict) else None)
+    media_engine.disarm("Check framing after gimbal control")
     return jsonify(ok=True), 202
 
 
@@ -756,6 +785,55 @@ def api_tally_status(cam_id):
 
 # --- Combined status (polled by UI every ~2 s) ------------------------
 
+@app.route("/api/production", methods=["POST"])
+@api_endpoint
+def api_production():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise ValueError("Expected production settings")
+    action = data.get("action")
+    if action == "arm":
+        ai_director.arm()
+    elif action == "disarm":
+        media_engine.disarm()
+    else:
+        media_engine.buffer_action(action, data.get("profile", "720p"), data.get("delay_ms", 750))
+    return jsonify(ok=True, production=media_engine.production_status())
+
+
+@app.route("/api/production/preview/<cam>")
+@api_endpoint
+def production_preview(cam):
+    import aligned_frames
+    group = aligned_frames.read(aligned_frames.path())
+    if not group or cam not in group[1]:
+        return Response(status=404)
+    return Response(group[1][cam], mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.route("/api/camera-sync", methods=["POST"])
+@api_endpoint
+def api_camera_sync():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise ValueError("Expected measurement settings")
+    monitor = media_engine.sync_monitor
+    if monitor.switcher:
+        raise ValueError("Stop the aligned buffer before changing the measurement")
+    if data.get("action") == "stop":
+        monitor.stop()
+    elif data.get("action") == "start":
+        cameras, reference = data.get("cameras"), data.get("reference")
+        if (not isinstance(cameras, list) or not 2 <= len(cameras) <= 4 or
+                any(c not in media_engine.MATCH_CAMERAS for c in cameras) or
+                len(set(cameras)) != len(cameras) or reference not in cameras):
+            raise ValueError("Choose two to four distinct match cameras including the reference")
+        monitor.start(cameras, reference)
+    else:
+        raise ValueError("Unknown measurement action")
+    return jsonify(ok=True, sync=monitor.status())
+
+
 @app.route("/api/status")
 @api_endpoint
 def api_status():
@@ -775,6 +853,10 @@ def api_status():
         "storage_busy": recordings.storage_busy(),
         "camera_inputs": get_camera_inputs(),
         "camera_reports": camera_control.get_reports(),
+        "camera_bindings": camera_control.bindings(),
+        "camera_readiness": media_engine.camera_readiness(),
+        "camera_sync": media_engine.sync_monitor.status(),
+        "production": {**media_engine.production_status(), "play": ai_director.live_play()},
         "falcons": falcon_cameras.status(),
         "follow_ratings": follow_rating.summaries(),
         "follow_experiments": follow_experiment.statuses(),
@@ -1252,12 +1334,13 @@ add_replay_listener(_replay_changed)
 @app.route("/api/switch/<cam_id>", methods=["POST"])
 @api_endpoint
 def api_switch_camera(cam_id):
-    """Switch the active (on-air) camera to cam_id. Optional JSON {"source": "auto"} marks
-    a cut chosen by an auto-director (match cameras only; never right after a manual cut)."""
+    """Operator switch. Only the internal director can present a current Auto permit."""
     if cam_id not in CAMERA_IDS:
         return jsonify({"ok": False, "error": f"Invalid camera id '{cam_id}'. Use one of {CAMERA_IDS}"}), 400
     data = request.get_json(force=True, silent=True) or {}
     source = text_field(data, "source", 10, "manual")
+    if source != "manual":
+        raise ValueError("Automatic cuts come only from the armed director in this Control Center")
 
     log.info("Camera switch requested: %s (%s)", cam_id, source)
     success, msg = switch_camera(cam_id, source=source)
@@ -1301,7 +1384,11 @@ def api_camera_info(cam_id):
         fields["label"] = text_field(data, "label", 24)
     if "position" in data:
         fields["position"] = text_field(data, "position", 40)
-    for name in ("protocol", "quality", "mount"):
+    if "shot_policy" in data:
+        if not isinstance(data["shot_policy"], dict):
+            raise ValueError("Expected a shot policy object")
+        fields["shot_policy"] = data["shot_policy"]
+    for name in ("protocol", "quality", "mount", "shot_role"):
         if name in data:
             fields[name] = text_field(data, name, 10)
     if "latency_ms" in data:
@@ -1315,6 +1402,18 @@ def api_camera_info(cam_id):
             fields[name] = data[name]
     ok, message = set_camera_info(cam_id, **fields)
     return jsonify(ok=ok, message=message, cameras=get_cameras()), 200 if ok else 400
+
+
+@app.route("/api/cameras/<cam_id>/binding", methods=["POST"])
+@api_endpoint
+def api_camera_binding(cam_id):
+    if cam_id not in CAMERA_IDS:
+        return jsonify(ok=False, error="Unknown camera"), 404
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or type(data.get("release", False)) is not bool:
+        raise ValueError("Expected camera identity and optional release flag")
+    camera_control.bind_device(cam_id, data)
+    return jsonify(ok=True, bindings=camera_control.bindings())
 
 
 # --- XbotGo Falcon without a phone -----------------------------------
@@ -1341,8 +1440,9 @@ def api_camera_falcon(cam_id):
     if data.get("remove") is True:
         ok, message = falcon_cameras.remove(cam_id)
     elif "id" in data:
-        ok, message = falcon_cameras.assign(cam_id, text_field(data, "id", 12), host=text_field(data, "host", 64),
-                                            quality=text_field(data, "quality", 12) or None, cameras=CAMERA_IDS)
+        ok, message = camera_control.assign_falcon(cam_id, lambda: falcon_cameras.assign(
+            cam_id, text_field(data, "id", 12), host=text_field(data, "host", 64),
+            quality=text_field(data, "quality", 12) or None, cameras=CAMERA_IDS))
         if ok and cam_id not in REPORT_CAMERAS:
             set_camera_info(cam_id, mount="tracking")  # a Falcon follows play (matters for automatic cutting)
     elif "quality" in data:
@@ -1918,6 +2018,7 @@ def initialize():
         app.config["OPERATOR_PASSWORD"] = password_file.read_text().strip()
         log.info("Login as %s; password is in %s", app.config["OPERATOR_USER"], password_file)
     settings_store.load()
+    camera_identity.load(RUNTIME_DIR / "camera-bindings.json")
     camera_control.load_tuning(RUNTIME_DIR / "camera-tuning.json")
     follow_rating.LOG_FILE = RUNTIME_DIR / "follow-rating.csv"
     follow_experiment.LOG_FILE = RUNTIME_DIR / "follow-experiment.csv"
@@ -1951,6 +2052,10 @@ def initialize():
 
 def shutdown():
     _workers_stop.set()
+    media_engine.disarm()
+    if media_engine.sync_monitor.switcher:
+        media_engine.sync_monitor.switcher.stop()
+    media_engine.sync_monitor.stop(wait=True)
     # Join initialization before cleaning up a process it may be starting.
     for worker in _workers:
         worker.join(timeout=2)

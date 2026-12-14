@@ -28,12 +28,15 @@ import numpy as np
 cv2.setNumThreads(2)   # the machine also decodes and encodes video: no OpenCV thread storm
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import aligned_frames
+import play_state
 import director_scoring as ds  # noqa: E402
 import pitch_map as pm  # noqa: E402
 
 W, H = 1280, 720            # analysis frame size (16:9, letterboxed if needed)
 THUMB_W = 640
 THUMB_EVERY_S = 1.0
+ALIGNED_RETURN_S = 3.0      # own decoders start again this long after the synchronised program ended
 
 
 class Reader(threading.Thread):
@@ -48,6 +51,8 @@ class Reader(threading.Thread):
         self.lock = threading.Lock()
         self.proc = None
         self.stopped = False
+        self.wanted = threading.Event()   # cleared while the synchronised program supplies the pictures
+        self.wanted.set()
 
     def command(self, hw):
         cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error"]
@@ -67,10 +72,12 @@ class Reader(threading.Thread):
         hw = self.hwaccel
         size = W * H * 3
         while not self.stopped:
+            if not self.wanted.wait(0.5):
+                continue
             started = time.monotonic()
             self.proc = subprocess.Popen(self.command(hw), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             got = 0
-            while not self.stopped:
+            while not self.stopped and self.wanted.is_set():
                 buf = self.proc.stdout.read(size)
                 if len(buf) < size:
                     break
@@ -87,15 +94,21 @@ class Reader(threading.Thread):
                     self.frame, self.frame_t, self.online = frame, now, True
                     if picture is not None:
                         self.picture = picture
-            err = self.proc.stderr.read().decode(errors="replace").strip()[-300:] if self.proc.stderr else ""
+            # Kill first: reading the error text of a decoder that still runs would never return.
             self.proc.kill()
+            err = self.proc.stderr.read().decode(errors="replace").strip()[-300:] if self.proc.stderr else ""
             self.proc.wait()
+            for pipe in (self.proc.stdout, self.proc.stderr):
+                pipe.close()
+            paused = not self.wanted.is_set()
             with self.lock:
-                self.online = False
-                self.error = err
+                self.frame, self.online = None, False
+                self.error = "" if paused else err
                 self.picture, self.grey = ds.Picture(), None
             if self.stopped:
                 break
+            if paused:
+                continue
             if got == 0 and hw and time.monotonic() - started < 10:
                 hw = False  # NVDEC refused this stream: software decoding from now on
                 continue
@@ -109,8 +122,20 @@ class Reader(threading.Thread):
         with self.lock:
             return self.picture
 
+    def pause(self):
+        """Stop decoding this camera (its pictures come from the synchronised program)."""
+        if self.wanted.is_set():
+            self.wanted.clear()
+            proc = self.proc
+            if proc and proc.poll() is None:
+                proc.kill()
+
+    def resume(self):
+        self.wanted.set()
+
     def stop(self):
         self.stopped = True
+        self.wanted.set()
         if self.proc and self.proc.poll() is None:
             self.proc.kill()
 
@@ -206,6 +231,7 @@ class PitchMaps:
         self.mtime = None
         self.maps = {}
         self.pitch = None
+        self.revision, self.errors = None, {}
 
     def get(self, cam):
         self._reload()
@@ -221,14 +247,17 @@ class PitchMaps:
         if mtime == self.mtime:
             return
         self.mtime, self.maps, self.pitch = mtime, {}, None
+        self.revision, self.errors = None, {}
         if mtime is None:
             return
         try:
             raw = json.loads(self.path.read_text())
+            self.revision = pm.revision(raw)
             self.pitch = pm.clean_pitch(raw.get("pitch") or {})
             for cam, points in (raw.get("cams") or {}).items():
                 try:
-                    self.maps[cam] = pm.PitchMap.from_points(points, self.pitch)[0]
+                    self.maps[cam], info = pm.PitchMap.from_points(points, self.pitch)
+                    self.errors[cam] = info["error_m"] if info["checked"] else None
                 except (ValueError, KeyError, TypeError) as exc:
                     print(f"pitch map {cam}: {exc}", file=sys.stderr)
         except (OSError, ValueError, TypeError, AttributeError) as exc:
@@ -367,6 +396,7 @@ def write_atomic(path, data):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--aligned", default="")
     ap.add_argument("--cams", default="cam1,cam2,cam3,cam4")
     ap.add_argument("--rtsp", default="rtsp://127.0.0.1:8554")
     ap.add_argument("--fps", type=float, default=5.0)
@@ -414,11 +444,47 @@ def main():
     loop_times = []
     status_t = 0.0
 
+    tracker, play, group, revision = play_state.Play(), {}, None, None
+    greys = {}
+    aligned_at = None   # when the synchronised program last supplied pictures (monotonic)
     while not stop.is_set():
         t0 = time.time()
         batch = []
+        sample = aligned_frames.read(args.aligned, known=group and (group['session'], group['tick']))
+        meta, images = sample or (None, {})
+        if meta and images is None:
+            stop.wait(.02)
+            continue
+        for c in cams:
+            pitch_maps.get(c)
+        key = (meta and meta['session'], meta and meta['tokens'], pitch_maps.mtime)
+        if key != revision:
+            revision = key
+            tracker, play, pitch_ball = play_state.Play(), {}, pm.PitchBall()
+            greys.clear()
+            pitch_players.clear()
+            states = {c: ds.CameraState() for c in cams}
+            results.clear()
+            person_cache.clear()
+            person_t.clear()
+            last_seen = {c: 0. for c in cams}
+        group = meta
+        # With the synchronised program the pictures arrive decoded once, in the main process:
+        # our own decoders rest. They return a few seconds after it ends, not on one late group.
+        if meta:
+            aligned_at = time.monotonic()
+            for r in readers.values():
+                r.pause()
+        elif aligned_at is not None and time.monotonic() - aligned_at > ALIGNED_RETURN_S:
+            aligned_at = None
+            for r in readers.values():
+                r.resume()
         for c, r in readers.items():
-            frame, ft, online = r.latest()
+            if meta:
+                frame = cv2.imdecode(np.frombuffer(images[c], np.uint8), cv2.IMREAD_COLOR) if c in images else None
+                ft, online = t0 - (time.monotonic()-meta['mono']), frame is not None
+            else:
+                frame, ft, online = r.latest()
             if not online:
                 results[c] = {"online": False, "error": r.error[-160:]}
                 person_cache.pop(c, None)
@@ -431,7 +497,7 @@ def main():
             frames = [f for _, f in batch]
             # Above 10 frames/s players are detected at half the rate (they move slower than the
             # ball; the ball model is the expensive one): the other frames reuse the last players.
-            need = [i for i, (c, _) in enumerate(batch) if t0 - person_t.get(c, 0.0) >= person_period - 0.5 * period]
+            need = [i for i, (c, _) in enumerate(batch) if meta or t0 - person_t.get(c, 0.0) >= person_period - 0.5 * period]
             people, balls = detector.detect(frames, need)
             for i, persons in zip(need, people):
                 c = batch[i][0]
@@ -451,19 +517,38 @@ def main():
                         if pmap.on_pitch(p.x, p.y + p.h / 2, margin=2.0)]
                 pitch_players[c] = [[round(x, 1), round(y, 1)] for x, y in (f for f in feet if f)]
                 good = [b for b in ball_dets if b.conf >= ds.BALL_CONF and pmap.on_pitch(b.x, b.y + b.h / 2, margin=3.0)]
-                if good:
-                    b = max(good, key=lambda d: d.conf)
+                error = pitch_maps.errors.get(c)
+                if meta and (error is None or error > 3):
+                    continue
+                for b in sorted(good, key=lambda d: -d.conf)[:4 if meta else 1]:
                     pos = pmap.to_pitch(b.x, b.y + b.h / 2)
                     if pos:
-                        sightings.append((c, pos[0], pos[1], b.conf))
-            ball_now = pitch_ball.update(now, sightings)
+                        edge = min(b.x/W, 1-b.x/W, b.y/H, 1-b.y/H)
+                        weight = (.65 if edge < .08 else 1) / (1 + error/6) if meta else 1
+                        sightings.append((c, *pos, b.conf * weight))
+            if meta:
+                play = tracker.update(meta['tick']/30, sightings, [p for pts in pitch_players.values() for p in pts])
+                ball_now = None
+                if play['kind'] in ('single', 'measured'):
+                    ball_now = dict(x=play['xy'][0], y=play['xy'][1], age=0,
+                                    conf=play['confidence'], cam=play['contributors'][0])
+            else:
+                ball_now = pitch_ball.update(now, sightings)
             for c, frame, persons, ball_dets, pmap in rounds:
-                pic = readers[c].latest_picture()
+                if meta:
+                    pic, greys[c] = picture_metrics(frame, greys.get(c))
+                else:
+                    pic = readers[c].latest_picture()
                 fence = None if pmap else fences.get(c)
                 hint = ball_hint(pmap, ball_now) if ball_now and ball_now["cam"] != c else None
                 info = ds.rate(states[c], now, W, H, persons, ball_dets, pic, fence,
                                area=pitch_area(pmap) if pmap else None, ball_hint=hint)
-                results[c] = {"online": True, **info}
+                results[c] = {"online": True, "frame_t": last_seen[c], **info}
+                if meta:
+                    results[c]['map_error'] = pitch_maps.errors.get(c)
+                if meta and pmap and play.get('forecast'):
+                    points = [pmap.to_image(*play[k]) for k in ('xy', 'forecast')]
+                    results[c]['framed'] = all(q and .07*W <= q[0] <= .93*W and .07*H <= q[1] <= .93*H for q in points)
                 if now - thumbs_t[c] >= THUMB_EVERY_S:
                     thumbs.put(c, frame, persons, ball_dets, info, fence, pmap, hint if info["ball"]["from_pitch"] else None)
                     thumbs_t[c] = now
@@ -478,7 +563,8 @@ def main():
         status_t = time.time()
         status(phase="running", gpu=gpu, engine=engine, fps=args.fps, recommended=recommended,
                busy=round(sum(loop_times) / len(loop_times) / period, 2), cams=results,
-               pitch={"ball": pitch_ball.current(time.time()),
+               aligned=group, play=play, geometry=pitch_maps.revision,
+               pitch={"ball": (ball_now if batch else None) if group else pitch_ball.current(time.time()),
                       "players": {c: v for c, v in pitch_players.items() if results.get(c, {}).get("online")}})
         stop.wait(max(0.0, period - (time.time() - t0)))
 
