@@ -22,14 +22,16 @@ class Monitor:
         self.feeds = {}
         self.errors = {}
         self.switcher = None
+        self.all_audio = False   # fast program: any camera may become the sound camera
         self.used = 0.0     # last start, detected board or synchronised program (monotonic)
         self.note = ""     # why the measurement ended by itself
 
-    def start(self, cameras, reference):
+    def start(self, cameras, reference, all_audio=False):
         with self.lock:
             if self.reference or any(t.is_alive() for t in self.threads):
                 raise ValueError("Stop the current measurement and wait for readers to close")
             self.reference = reference
+            self.all_audio = all_audio
             self.used, self.note = time.monotonic(), ""
             self.stop_event.clear()
             self.feeds = {cam: (None, Timeline()) for cam in cameras}
@@ -79,7 +81,7 @@ class Monitor:
             try:
                 source = f"{self.base}/{cam}"
                 for frame, picture in frames(source, live=True, with_picture=True,
-                                             audio=sound if cam == self.reference else None):
+                                             audio=sound if self.all_audio or cam == self.reference else None):
                     if self.stop_event.is_set() or self.generations().get(cam) != generation:
                         break
                     with self.lock:
@@ -93,7 +95,8 @@ class Monitor:
                         self.errors.pop(cam, None)
                         switcher = self.switcher
                     if switcher and not switcher.done.is_set():
-                        switcher.ingest(cam, timeline.clock_id, float(frame.pts * frame.time_base), picture)
+                        switcher.ingest(cam, timeline.clock_id, float(frame.pts * frame.time_base), picture,
+                                        arrived=frame.received_ns / 1e9)
             except Exception:
                 # A dropped RTSP socket must invalidate this clock, including on a transparent retry.
                 with self.lock:

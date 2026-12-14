@@ -7,6 +7,7 @@ import camera_recovery
 import camera_sync
 import shot_policy as policies
 import aligned_switcher
+import fast_switcher
 import aligned_frames
 import falcon_cameras
 import recordings
@@ -739,6 +740,10 @@ def _observe_inputs():
         camera_control.media_changed(changed)
     if sync_monitor.expire():
         logger.info("Camera timing measurement stopped: not used")
+    try:
+        _supervise_fast(time.monotonic())
+    except Exception:  # never let the fast program stop the supervisor
+        logger.exception("Fast program supervision failed")
 
 
 def camera_readiness():
@@ -1881,8 +1886,12 @@ _buffer_lock = threading.Lock()
 _disarm_reason = ""
 
 
-def disarm(reason="Operator control"):
+def disarm(reason="Operator control", production=False):
+    """End automatic cutting. production=True: the program itself changed (a relay was
+    replaced, a replay runs). The fast program lives through that, so its Auto only pauses."""
     global _armed, _disarm_reason
+    if production and _armed and _armed.get("fast"):
+        return
     if _armed:
         _disarm_reason = reason
     _armed = None
@@ -1892,11 +1901,156 @@ def production_status():
     engine = sync_monitor.switcher
     result = engine.status() if engine else {"running": False}
     permit = _armed
-    result.update(attached=_aligned is not None, armed=permit is not None,
+    result.update(fast=_fast, note=_fast_note if _fast else "",
+                  attached=_aligned is not None, armed=permit is not None,
                   approved=sorted(permit["angles"]) if permit else [],
                   stopped_reason="" if permit else _disarm_reason,
                   hold_s=max(0, round(_manual_cut_at + MANUAL_HOLD - time.monotonic(), 1)))
     return result
+
+
+FAST_DELAY_S = 0.2       # jitter buffer of the fast program
+FAST_RETRY_S = 10
+_fast = False            # the operator switched fast cuts on: the supervisor keeps them attached
+_fast_note = ""          # why the fast program is not on the program right now
+_fast_retry_at = 0.0
+_fast_attach_at = 0.0    # no new attempt to put the fast program on air before this time
+
+
+def _fast_engine():
+    engine = sync_monitor.switcher
+    return engine if engine is not None and getattr(engine, "arrival", False) and not engine.done.is_set() else None
+
+
+def _sound_camera():
+    """The one match camera whose sound the fast program carries: the one switched on in the
+    mixer, else the wide camera, else the first."""
+    on = [c for c in MATCH_CAMERAS if _mix[c]["on"]]
+    wide = [c for c in MATCH_CAMERAS if _camera_info.get(c, {}).get("wide")]
+    return (on or wide or MATCH_CAMERAS)[0]
+
+
+def _attach_problem(engine, cam):
+    """Why cam cannot be shown through the fast program right now ("" = it can)."""
+    if engine.frames < 45:
+        return "Starting"
+    if _replay or _layout["mode"] != "single":
+        return "Waits for a single live camera (no replay, no picture-in-picture)"
+    if cam not in MATCH_CAMERAS:
+        return f"{cam} is a reporting camera: regular cuts"
+    if not engine.ready.get(cam):
+        return f"{cam} has no 16:9 picture in the fast program"
+    if _follow:
+        return "“Sound follows the picture” is on: fast cuts keep one camera's sound"
+    if any(_mix[c]["on"] for c in MATCH_CAMERAS if c != engine.reference):
+        return "Only one match camera's sound can be on with fast cuts"
+    return ""
+
+
+def _start_fast():
+    if not _camera_info:
+        load_camera_setting()
+    cameras, sound = list(MATCH_CAMERAS), _sound_camera()
+    monitor = sync_monitor
+    if not (monitor.reference and monitor.all_audio and set(monitor.feeds) == set(cameras)):
+        monitor.stop(wait=True)
+        monitor.start(cameras, sound, all_audio=True)
+    engine = fast_switcher.FastSwitcher(
+        monitor, RTMP_BASE + "/aligned", *PROFILES[_profile][:2], FAST_DELAY_S, frames_path=aligned_frames.path(),
+        current=_active_camera if _active_camera in MATCH_CAMERAS else None, cameras=cameras)
+    engine.reference = sound
+    monitor.switcher = engine
+    engine.thread.start()
+    return engine
+
+
+def fast_action(on):
+    """Fast cuts on or off. On: every match camera is decoded all the time and the program
+    runs through one local feed, so a cut between match cameras takes a frame, not seconds."""
+    global _fast, _fast_note, _fast_retry_at, _fast_attach_at
+    _fast_attach_at = 0.0
+    with _buffer_lock:
+        engine = sync_monitor.switcher
+        if on:
+            if not get_mediamtx_running():
+                raise ValueError("MediaMTX is not ready")
+            if engine and engine.thread.is_alive() and not getattr(engine, "arrival", False):
+                raise ValueError("Stop the aligned buffer first")
+            _fast, _fast_note, _fast_retry_at = True, "Starting", time.monotonic() + FAST_RETRY_S
+            if not _fast_engine():
+                _start_fast()
+        else:
+            _fast, _fast_note = False, ""
+            disarm()
+            if _aligned:
+                ok, reason = switch_camera(_active_camera, force=True, detach=True)
+                if not ok:
+                    logger.warning("Leaving the fast program: %s", reason)
+            if engine and getattr(engine, "arrival", False):
+                engine.stop()
+                sync_monitor.switcher = None
+                sync_monitor.stop()
+    return production_status()
+
+
+def _supervise_fast(now):
+    """Keeps the fast program running and on the program while it is switched on."""
+    global _fast_note, _fast_retry_at, _fast_attach_at
+    if not _fast:
+        return
+    engine = _fast_engine()
+    if engine and tuple(engine.size) != tuple(PROFILES[_profile][:2]):
+        engine.stop()  # the stream resolution changed: start again in that size
+        engine = None
+    if engine is None:
+        if now >= _fast_retry_at and get_mediamtx_running():
+            _fast_retry_at = now + FAST_RETRY_S
+            try:
+                with _buffer_lock:
+                    if _fast and not _fast_engine():
+                        old = sync_monitor.switcher
+                        _fast_note = (getattr(old, "problem", "") or "Starting") if old else "Starting"
+                        _start_fast()
+            except Exception as exc:
+                _fast_note = str(exc)[:180]
+        return
+    sound = _sound_camera()
+    rebuild = _aligned is engine and sound != engine.reference
+    if sound != engine.reference:
+        engine.set_sound(sound)
+    camera = _active_camera
+    if _aligned is engine and not rebuild:
+        _fast_note = "The camera on air lost its picture" if engine.status().get("lost") else ""
+        return
+    if not camera or not get_active_camera() or _pending_camera is not None:
+        _fast_note = "Waits for the program to run"
+        return
+    _fast_note = _attach_problem(engine, camera)
+    if not _fast_note and now >= _fast_attach_at:
+        switch_camera(camera, automatic=True)  # goes through the fast program, see _show
+        if _aligned is not engine:
+            _fast_attach_at = now + FAST_RETRY_S
+    if not _fast_note and _aligned is not engine:
+        _fast_note = "Could not put the fast program on air: trying again"
+
+
+
+def _show(cam_id, generation, detach=False):
+    """Put cam_id on the program: through the fast program when it is switched on and has this
+    camera, else as a regular relay. Called under _switch_lock."""
+    global _fast_attach_at
+    engine = None if detach or not _fast or time.monotonic() < _fast_attach_at else _fast_engine()
+    if engine:
+        engine.set_sound(_sound_camera())
+    if engine and not _attach_problem(engine, cam_id):
+        if engine.current != cam_id:
+            engine.take(cam_id, lambda: True)
+        if engine.current == cam_id:
+            ok, message = _replace_relay(cam_id, generation, aligned=engine)
+            if ok or message == SUPERSEDED:
+                return ok, message
+            _fast_attach_at = time.monotonic() + FAST_RETRY_S
+    return _replace_relay(cam_id, generation)
 
 
 def buffer_action(action, profile="720p", delay=750):
@@ -1904,6 +2058,8 @@ def buffer_action(action, profile="720p", delay=750):
     global _aligned
     with _buffer_lock:
         engine = sync_monitor.switcher
+        if _fast:
+            raise ValueError("Switch fast cuts off first")
         if action == "prepare":
             if _aligned or (engine and engine.thread.is_alive()):
                 raise ValueError("Stop the existing buffer first")
@@ -1982,6 +2138,34 @@ def arm_director(group, mapped):
     _armed = dict(engine=engine, angles=angles, settings=signatures, zoom=zoom)
 
 
+def arm_fast():
+    """Automatic cuts between the match cameras of the fast program, moving ones included:
+    the director's picture scores decide, not positions on the pitch."""
+    global _armed
+    engine = _aligned
+    if not engine or not getattr(engine, "arrival", False) or engine.done.is_set():
+        raise ValueError("Switch fast cuts on and wait until they are on the program")
+    angles = director_cameras()
+    if len(angles) < 2:
+        raise ValueError("Automatic cuts need at least two match cameras that are not set to Manual only")
+    _armed = dict(fast=True, engine=None, angles=dict.fromkeys(sorted(angles)), settings=_auto_signatures())
+
+
+def _fast_angles(permit, group):
+    """Cameras the director may cut to right now. Empty while the operator composes (replay,
+    picture-in-picture, a reporting or manual-only camera on air) or the analysis is stale:
+    Auto then waits; it is not switched off."""
+    engine = _aligned
+    if (not engine or not getattr(engine, "arrival", False) or engine.done.is_set() or _replay
+            or _layout["mode"] != "single" or not get_active_camera() or _active_camera not in permit["angles"]):
+        return set()
+    if not group or group.get("session") != engine.session or not 0 <= time.monotonic() - group["mono"] < .75:
+        return set()
+    allowed, ready = director_cameras(), camera_readiness()
+    return {c for c in permit["angles"] if c in allowed and engine.ready.get(c) and ready[c]["eligible"]
+            and group["tokens"].get(c) == engine.tokens.get(c)}
+
+
 def group_matches(engine, angles, group):
     return (group and group.get('session') == engine.session
             and 0 <= time.monotonic() - group['mono'] < .75
@@ -1992,6 +2176,11 @@ def auto_angles(group):
     permit = _armed
     if not permit:
         return set()
+    if permit.get("fast"):
+        if _auto_signatures() != permit["settings"]:
+            disarm("Shot settings changed")
+            return set()
+        return _fast_angles(permit, group)
     engine = permit["engine"]
     if (engine is not _aligned or engine.done.is_set() or not get_active_camera()
             or not group_matches(engine, permit["angles"], group) or _replay or _layout["mode"] != "single"
@@ -2028,6 +2217,9 @@ def _fast_cut(engine, cam, generation, permit, expires):
             return False
         if not automatic:
             return True
+        if permit.get("fast"):
+            return (permit is _armed and cam in permit["angles"] and time.monotonic() < expires and
+                    time.monotonic() - _manual_cut_at >= MANUAL_HOLD and bool(engine.ready.get(cam)))
         generations = _recovery.generations()
         return (permit is _armed and permit["engine"] is engine and cam in permit["angles"] and time.monotonic() < expires and
                 time.monotonic() - _manual_cut_at >= MANUAL_HOLD and
@@ -2047,7 +2239,7 @@ def _fast_cut(engine, cam, generation, permit, expires):
         _log_cut()
         _save_program(cam)
         armed = _armed
-        if armed and cam not in armed["angles"]:
+        if armed and cam not in armed["angles"] and not armed.get("fast"):
             disarm()
     return ok, message
 
@@ -2107,10 +2299,10 @@ def switch_camera(cam_id, automatic=False, expected_stop=None, force=False, sour
                 if ok or message == SUPERSEDED:
                     return ok, message
             logger.info("Cut to %s outside the synchronised program", cam_id)
-            return _replace_relay(cam_id, generation)
+            return _show(cam_id, generation)
         if feed:
             return False, "Aligned program unavailable"
-        return _replace_relay(cam_id, generation)
+        return _show(cam_id, generation, detach)
     finally:
         _switch_lock.release()
         with _lock:
@@ -2164,7 +2356,7 @@ def _replace_relay(cam_id, generation, aligned=None):
         ended_replay = installed and _replay is not None
         if installed:
             _aligned = aligned
-            disarm()
+            disarm(production=True)
             if _pending_camera:
                 _cut_source = "manual"
             _replay, _relay_slot, _relay_zmq = None, slot, _slot_zmq(slot)
@@ -2247,7 +2439,7 @@ def play_replay(seconds=10, speed=1.0, marker=None, pre=8.0, post=4.0, start=Non
 
 def _install_replay(generation, camera, replay):
     global _aligned
-    disarm()
+    disarm(production=True)
     global _relay_proc, _relay_channels, _relay_missing, _relay_muted, _audio_warning
     global _relay_secondary, _replay, _relay_zmq, _relay_slot
     current = lambda: generation == _generation
@@ -3357,7 +3549,7 @@ def _supervise_relay(now):
                           (not relay.healthy() and now - relay.launched > 15))
         if dead:
             _aligned = None
-            disarm()
+            disarm(production=True)
             _relay_proc = None
     if dead:
         _kill_process(relay)
@@ -3366,8 +3558,8 @@ def _supervise_relay(now):
         return
     aligned = _aligned
     if aligned and aligned.done.is_set() and _camera_status.get(camera):
-        disarm()
-        switch_camera(camera, automatic=True)
+        disarm(production=True)
+        switch_camera(camera, automatic=True, detach=True)
         return
     if (relay is not None and relay.healthy() and _pending_camera is None
             and now - _error_since.get("relay", now) > 10):

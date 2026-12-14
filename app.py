@@ -792,7 +792,9 @@ def api_production():
     if not isinstance(data, dict):
         raise ValueError("Expected production settings")
     action = data.get("action")
-    if action == "arm":
+    if action in ("fast_on", "fast_off"):
+        media_engine.fast_action(action == "fast_on")
+    elif action == "arm":
         ai_director.arm()
     elif action == "disarm":
         media_engine.disarm()
@@ -1433,7 +1435,9 @@ def api_falcon_find():
 @api_endpoint
 def api_camera_falcon(cam_id):
     """One of: {"id", "host"?, "quality"?} show this Falcon in the slot; {"remove": true} give
-    the slot back to a phone; {"quality": key} stream quality; {"mode": id} sport mode."""
+    the slot back to a phone; {"quality": key} stream quality; {"mode": id} sport mode;
+    {"record": "start"|"pause"|"resume"|"stop"} recording on the Falcon's SD card;
+    {"recenter": true} the gimbal finds its centre again."""
     if cam_id not in CAMERA_IDS:
         return jsonify(ok=False, error=f"Unknown camera '{cam_id}'"), 404
     data = request.get_json(force=True, silent=True) or {}
@@ -1451,6 +1455,10 @@ def api_camera_falcon(cam_id):
         if type(data["mode"]) is not int or not 0 < data["mode"] < 1000:
             raise ValueError("mode must be a sport mode number")
         ok, message = falcon_cameras.set_mode(cam_id, data["mode"])
+    elif "record" in data:
+        ok, message = falcon_cameras.record(cam_id, text_field(data, "record", 8))
+    elif data.get("recenter") is True:
+        ok, message = falcon_cameras.recenter(cam_id)
     else:
         raise ValueError("Nothing to change")
     return jsonify(ok=ok, message=message, error=None if ok else message, cameras=get_cameras(),

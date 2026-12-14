@@ -92,7 +92,7 @@ class Switcher:
         self.problem = ''
         self.thread = threading.Thread(target=self._run, name='aligned-output', daemon=True)
 
-    def ingest(self, cam, token, stamp, picture):
+    def ingest(self, cam, token, stamp, picture, arrived=None):
         if self.done.is_set():
             return
         if abs(picture.width / picture.height - 16/9) > .035:

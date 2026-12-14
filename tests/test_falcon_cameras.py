@@ -1,6 +1,8 @@
 """A camera slot fed by an XbotGo Falcon directly (no phone): assignment, lifecycle, API, setup."""
 from pathlib import Path
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -300,5 +302,74 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(falcon_setup.nearby(), [FALCON_A, FALCON_B])
 
 
-if __name__ == "__main__":
-    unittest.main()
+class RecordingLink:
+    connected = True
+
+    def __init__(self):
+        self.sent = []
+
+    def publish(self, topic, payload=b""):
+        self.sent.append((topic, payload))
+
+
+def amr(state, error=0, seconds=0):
+    return bytes([state]) + error.to_bytes(2, "big") + seconds.to_bytes(4, "big")
+
+
+class FalconRecordingTests(unittest.TestCase):
+    """SD recording and gimbal centring on a Falcon connected directly."""
+
+    def setUp(self):
+        self.camera = falcon_bridge.FalconCamera("cam3", FALCON_A, "10.0.0.9", None, ("127.0.0.1", 8890, "publish:cam3", ""))
+        self.link = self.camera._link = RecordingLink()
+        self.camera.RECORD_ANSWER_S = 1
+
+    def answer_later(self, *payloads):
+        def run():
+            for payload in payloads:
+                time.sleep(0.05)
+                self.camera._record_event(payload)
+        threading.Thread(target=run, daemon=True).start()
+
+    def test_start_asks_for_the_boundary_and_falls_back_without_one(self):
+        self.answer_later(amr(2, falcon.NO_BOUNDARY), amr(0))
+        self.assertEqual(self.camera.record("start"), (True, "SD recording started"))
+        commands = [payload for topic, payload in self.link.sent if topic == "ALR"]
+        self.assertEqual(commands, [bytes([0, 1, 0, 1]), bytes([0, 1, 0, 0])])
+        self.assertEqual(self.camera.status()["record"]["state"], "recording")
+
+    def test_refusal_is_told_and_stays_shown(self):
+        self.answer_later(amr(2, 1001))
+        self.assertEqual(self.camera.record("start"), (False, "The Falcon cannot record: no SD card in the Falcon"))
+        # The regular state answer carries no error code: the refusal is kept.
+        self.camera._record_state(bytes([2, 0, 0, 0, 0]))
+        self.assertEqual(self.camera.status()["record"]["error"], 1001)
+
+    def test_stop_pause_and_no_answer(self):
+        self.answer_later(amr(2))
+        self.assertEqual(self.camera.record("stop"), (True, "SD recording stopped"))
+        self.assertEqual(self.link.sent[0], ("ALR", bytes([3, 1, 0, 0])))
+        self.assertEqual(self.camera.record("pause"), (False, "The Falcon did not answer"))
+        self.assertEqual(self.camera.record("erase")[0], False)
+
+    def test_no_card_is_refused_before_asking(self):
+        self.camera._set(sd={"present": False, "ready": False, "total_gb": 0, "free_gb": 0})
+        self.assertEqual(self.camera.record("start"), (False, "There is no SD card in the Falcon"))
+        self.assertEqual(self.link.sent, [])
+
+    def test_recenter_not_while_recording(self):
+        self.assertTrue(self.camera.recenter()[0])
+        self.assertEqual([topic for topic, _ in self.link.sent], ["CVR", "CUR"])
+        self.camera._record_event(amr(0))
+        self.assertEqual(self.camera.recenter(), (False, "Stop the SD recording first"))
+
+    def test_calibration_states(self):
+        self.assertEqual(falcon.parse_calibration(b"\x02"), {"state": "ok", "raw": "02"})
+        self.assertEqual(falcon.parse_calibration(b"\x07\x01")["state"], "unknown")
+        self.assertIsNone(falcon.parse_calibration(b""))
+
+    def test_not_connected(self):
+        self.camera._link = None
+        self.assertFalse(self.camera.record("start")[0])
+        self.assertFalse(self.camera.recenter()[0])
+

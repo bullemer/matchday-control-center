@@ -164,6 +164,38 @@ def parse_record_event(amr):
             "seconds": struct.unpack_from(">I", amr, 3)[0] if len(amr) >= 7 else 0}
 
 
+RECORD_COMMANDS = {"start": 0, "pause": 1, "resume": 2, "stop": 3}
+NO_BOUNDARY = 1070
+# Why the Falcon refused to record (codes from its firmware and the XbotGo app).
+RECORD_ERRORS = {1000: "the SD card is full (less than 1 GB free)", 1001: "no SD card in the Falcon",
+                 1002: "the Falcon cannot use this SD card, it has to be formatted",
+                 1003: "writing to the SD card failed", 1010: "the battery is too low",
+                 1020: "the gimbal is locked", 1030: "the Falcon is busy (update, pitch scan or multi-camera mode)",
+                 1040: "the Falcon is switching off", 1060: "the pitch is not marked",
+                 NO_BOUNDARY: "no pitch boundary is set", 1080: "the Falcon is too hot", 1081: "the Falcon is too hot"}
+
+
+def record_error(code):
+    return None if not code else RECORD_ERRORS.get(code, f"error {code}")
+
+
+def record_payload(command, boundary=False):
+    """ALR. boundary on a start asks the Falcon to keep to its pitch boundary; it refuses the
+    start with NO_BOUNDARY when none is set. The other commands ignore the flag."""
+    return bytes([RECORD_COMMANDS[command], 1, 0, 1 if boundary else 0])
+
+
+CALIBRATION_STATES = {0: "needed", 1: "busy", 2: "ok"}
+
+
+def parse_calibration(payload):
+    """CUA / CWR, the gimbal's self-centring: first byte 0 = not centred in this session (the
+    motors rest until a sport mode is set), 1 = centring now, 2 = centred (seen on firmware 6.2.1)."""
+    if not payload:
+        return None
+    return {"state": CALIBRATION_STATES.get(payload[0], "unknown"), "raw": payload.hex()}
+
+
 def parse_sd(csa):
     """CSA: u8 mount state (0 no card, 1 ready, anything else: the Falcon wants it formatted),
     u32 total and u32 free, little-endian, in tenths of a GB. Older, shorter answers only say

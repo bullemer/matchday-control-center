@@ -113,8 +113,29 @@ async function productionAction(action) {
   else showToast(data.error || 'Production action unavailable', 'error');
 }
 
+function fastToggle() {
+  productionAction(document.getElementById('fast-toggle').dataset.on ? 'fast_off' : 'fast_on');
+}
+
+function renderFast(p) {
+  const toggle = document.getElementById('fast-toggle');
+  if (!toggle) return;
+  const on = !!p.fast, live = on && p.attached && p.mode === 'fast';
+  toggle.dataset.on = on ? '1' : '';
+  toggle.textContent = on ? 'Switch off' : 'Switch on';
+  document.getElementById('fast-arm').hidden = !live || p.armed;
+  document.getElementById('production-panel').hidden = on;
+  const ready = Object.entries(p.ready || {}).map(([cam, ok]) => camInfo(cam).label + (ok ? ' ✓' : ' –')).join(' · ');
+  document.getElementById('fast-state').textContent = !on ? 'Off' :
+    (live ? (p.armed ? 'Auto armed · ' : 'On program · ') : (p.note || p.problem || 'Starting') + ' · ') + ready +
+    (live && p.last_cut_ms != null ? ' · last cut ' + Math.round(p.last_cut_ms) + ' ms' : '') +
+    (live && p.note ? ' · ' + p.note : '') +
+    (!p.armed && p.stopped_reason && live ? ' · Auto off · ' + p.stopped_reason : '');
+}
+
 function renderProduction(p) {
   if (!p) return;
+  renderFast(p);
   const auto = document.getElementById('auto-stop');
   auto.hidden = !p.armed;
   auto.textContent = 'Stop Auto' + (p.hold_s ? ' · hold ' + p.hold_s + ' s' : '');
