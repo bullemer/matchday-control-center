@@ -1,0 +1,33 @@
+<div id="tactics" class="bg-slate-900 rounded-lg border border-slate-700 p-3 mb-3">
+  <div class="flex flex-wrap gap-3 justify-between items-center">
+    <h3 class="font-semibold text-white">Live tactics</h3>
+    <span id="tactics-air" class="text-xs font-semibold text-brand-amber"></span>
+  </div>
+  <p class="text-xs text-slate-400 my-2">Enable AI Director and choose shirt colours. Tracking cameras show image positions.
+    Pitch estimates need a fixed view with a checked map. Analysis samples are saved during recording.</p>
+  <div class="flex flex-wrap gap-3 text-sm items-center">
+    <label>View <select class="dest-input text-sm" id="tactics-source"></select></label>
+    <label>Home <input id="tactics-home" type="color" value="#e53935"></label>
+    <label>Away <input id="tactics-away" type="color" value="#2563eb"></label>
+    <button id="tactics-start" type="button" class="dest-input text-sm" disabled>Start analysis</button>
+    <label><input id="tactics-graphic" type="checkbox" disabled> Show pitch on program</label>
+  </div>
+  <p id="tactics-note" role="status" class="text-sm text-slate-300 mt-2"></p>
+  <div data-live-tactics hidden></div>
+</div>
+<template id="tactics-board">
+  <div class="flex flex-wrap items-center justify-between gap-2 text-sm my-2">
+    <span data-caption></span>
+    <select aria-label="Tactical layer" data-layer class="dest-input text-sm">
+      <option value="players">Players</option>
+      <option value="control">Space control</option>
+      <option value="home">Home heatmap</option>
+      <option value="away">Away heatmap</option>
+    </select>
+  </div>
+  <canvas width="800" height="500" role="img" aria-label="Tracked players and ball" class="w-full rounded-lg mx-auto" style="max-width:680px"></canvas>
+  <div data-stats class="text-sm mt-2"></div>
+  <p data-coverage class="text-xs text-slate-300 mt-1"></p>
+  <p data-lines class="text-xs text-slate-300 mt-1"></p>
+  <p class="text-xs text-slate-400 mt-1">Grey markers have no confident team. IDs follow short tracks. Possession estimates use observed intervals only.</p>
+</template>

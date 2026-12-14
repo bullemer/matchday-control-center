@@ -41,11 +41,15 @@ def normalize_url(value):
     return urlunsplit(('https', url.netloc, f'/s/{match[1]}/overlay', query, ''))
 
 
-def transparent_png():
+def rgba_png(compressed):
     def chunk(kind, data):
         return struct.pack('!I', len(data)) + kind + data + struct.pack('!I', zlib.crc32(kind + data))
     return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('!2I5B', WIDTH, HEIGHT, 8, 6, 0, 0, 0))
-            + chunk(b'IDAT', zlib.compress(bytes((WIDTH * 4 + 1) * HEIGHT))) + chunk(b'IEND', b''))
+            + chunk(b'IDAT', compressed) + chunk(b'IEND', b''))
+
+
+def transparent_png():
+    return rgba_png(zlib.compress(bytes((WIDTH * 4 + 1) * HEIGHT)))
 
 
 BLANK = transparent_png()
@@ -85,6 +89,7 @@ class OverlayFeeder:
         self._stop = threading.Event()
         self._data, self._mtime = BLANK, None
         self.frames_written = 0
+        self.graphic = None  # (base mtime, monotonic expiry, composited PNG, program guard, frame time)
 
     def start(self):
         if self._thread and self._thread.is_alive():
@@ -109,6 +114,9 @@ class OverlayFeeder:
                 self._data, self._mtime = self.frame_path.read_bytes(), mtime
         except OSError:
             pass
+        graphic = self.graphic
+        if graphic and graphic[0] == self._mtime and time.monotonic() < graphic[1] and graphic[3]():
+            return graphic[2]
         return self._data
 
     def _run(self):
@@ -195,8 +203,11 @@ class BrowserOverlay:
         with self._lock:
             if generation != self._generation or self._stop.is_set():
                 return False
+            # Replacing an identical PNG invalidates the prepared tactical layer
+            # and causes a one-frame flicker. Keep health updates independent.
+            if not self._suspended and (frame != self._last or not self.path.exists()):
+                write_frame(self.path, frame)
             self._last = frame
-            write_frame(self.path, BLANK if self._suspended else frame)
             self._state = {'state': state, 'message': message, 'updated_at': time.time()}
             return True
 

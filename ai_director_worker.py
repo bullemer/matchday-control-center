@@ -408,6 +408,8 @@ def main():
     args = ap.parse_args()
 
     out = Path(args.out)
+    from tactical_feed import Feed
+    tactics = Feed(out, args.fps)
     out.mkdir(parents=True, exist_ok=True)
     cams = [c for c in args.cams.split(",") if c]
     stop = threading.Event()
@@ -507,7 +509,8 @@ def main():
             sightings = []
             for (c, frame), ball_dets in zip(batch, balls):
                 persons = person_cache.get(c, [])
-                pmap = pitch_maps.get(c)
+                # Pin the calibration selected before inference for the entire detection group.
+                pmap = pitch_maps.maps.get(c)
                 rounds.append((c, frame, persons, ball_dets, pmap))
                 if pmap is None:
                     pitch_players.pop(c, None)
@@ -553,6 +556,7 @@ def main():
                     thumbs.put(c, frame, persons, ball_dets, info, fence, pmap, hint if info["ball"]["from_pitch"] else None)
                     thumbs_t[c] = now
                 results[c]["image_t"] = thumbs_t[c]
+            tactics.offer(rounds, need, results, pitch_maps, meta, revision)
         scores = {c: r["score"] for c, r in results.items() if r.get("online")}
         recommended = recommender.update(time.time(), scores)
         loop_times.append(time.time() - t0)

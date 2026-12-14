@@ -948,7 +948,7 @@ def describe(session, live_wall=None):
             "file": session.get("file"), "duration": round(duration or 0.0, 1),
             "bytes": _size(folder), "markers": markers, "export": dict(_exports.get(folder, {})),
             "reel": "highlights.mp4" if (folder / "highlights.mp4").exists() else None,
-            "cuts": len(session.get("cuts", [])),
+            "cuts": len(session.get("cuts", [])), "tactics": (folder / "tactics-v1.jsonl").is_file(),
             "live": [{"id": w["id"], "camera": w["camera"], "time": _timestamp(w["offset"]),
                       "offset": w["offset"], "duration": w["duration"], "file": w["mp4"] or w["file"]}
                      for w in session.get("live", []) if w["duration"] and (folder / (w["mp4"] or w["file"])).exists()],

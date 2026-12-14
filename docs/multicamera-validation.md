@@ -6,6 +6,8 @@
 No camera firmware, live configuration or broadcast destination was changed. The
 [operating instructions](../README.md#rehearse-a-synchronized-program) cover setup and rollback.
 
+See [Live tactics validation](live-analytics.md#local-validation) for the G–M follow-up on 15 December.
+
 ## Scope
 
 | Milestone | What is implemented | What remains to prove |

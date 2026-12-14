@@ -3810,3 +3810,46 @@ def shutdown_all():
         _kill_process(_monitor_proc, "monitor")
         _kill_process(_mediamtx_proc)
         _mediamtx_proc = None
+
+
+def tactical_group_valid(group, cameras):
+    """Only clock-aligned production permits multi-view estimates. Arrival cuts cannot qualify."""
+    engine = _aligned
+    if not engine or getattr(engine, 'arrival', False) or engine.done.is_set() or not group:
+        return False
+    clocks = sync_monitor.status().get('cameras', {})
+    return (group['session'] == engine.session and 0 <= time.monotonic()-group['mono'] < .75
+            and all(engine.ready.get(c) and clocks.get(c, {}).get('state') in ('reference', 'measured')
+                    and group['tokens'].get(c) is not None
+                    and group['tokens'][c] == engine.tokens.get(c) == clocks[c].get('clock_id')
+                    for c in cameras))
+
+
+def tactical_program():
+    return _layout['mode'] == 'single' and not _replay and _active_camera in MATCH_CAMERAS
+
+
+def tactical_graphic(sample=None):
+    """Rendered on the analytics thread. An expired or mismatched layer falls back to Score67."""
+    feeder = _overlay_feeder
+    if not feeder:
+        return False
+    if not sample or not tactical_program() or not get_active_camera():
+        feeder.graphic = None
+        return False
+    from tactical_graphic import compose
+    path = feeder.frame_path
+    mtime = path.stat().st_mtime_ns
+    cached = feeder.graphic
+    if cached and cached[0] == mtime and cached[4] == sample['stamp']:
+        return time.monotonic() < cached[1]
+    data = compose(path.read_bytes(), sample)
+    remaining = .9 - (time.time()-sample['stamp'])
+    feeder.graphic = (mtime, time.monotonic()+remaining, data, tactical_program, sample['stamp'])
+    return remaining > 0
+
+
+def tactical_recording():
+    session, recorder = _recording, _recorder_proc
+    if session and _want_record and recorder and recorder.healthy():
+        return session

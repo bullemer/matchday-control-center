@@ -6,6 +6,8 @@ Facebook, Twitch and any other RTMP server at the same time, records and replays
 
 **XbotGo cameras:** an XbotGo Falcon connects directly, without a phone (see [below](#use-an-xbotgo-falcon-as-a-camera)). The companion phone app [Matchday Camera](https://github.com/bullemer/matchday-camera-android) (Android, formerly Chamelcon) turns an XbotGo Chameleon gimbal into a camera for this dashboard. It sends over SRT into a camera slot, reports battery and temperature, and takes tally, zoom and start/stop from here.
 
+**Live tactics** is an optional rehearsal feature under AI Director. See the [operator guide](docs/live-analytics.md) and [G–M roadmap](docs/multicamera-blueprint.md#gm--live-tactics-and-match-review) for moving-camera tracking, calibrated pitch estimates and recording review.
+
 **Scoreboard:** [Score67](https://github.com/bullemer/score67-de) ([score67.de](https://score67.de)) is a live scoreboard for football, basketball and tennis that is controlled from a phone. Its OBS overlay can replace the built-in scoreboard on the video: see [Scoreboard sources](#scoreboard-sources).
 
 <p align="center">
