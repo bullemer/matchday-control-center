@@ -796,6 +796,16 @@
               <select data-falcon-mode aria-label="{{ cam.label }} Falcon sport mode" title="How the Falcon follows play"
                       onchange="falconSet('{{ cam.id }}', {mode: parseInt(this.value, 10)})" class="dest-input text-xs py-1"></select>
             </div>
+            <div class="flex flex-wrap gap-2 mb-2">
+              <button type="button" data-falcon-record onclick="falconRecord('{{ cam.id }}', this)"
+                      title="Records on the SD card in the Falcon, independent of the Control Center's own recording"
+                      class="px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-white">● Record on SD card</button>
+              <button type="button" data-falcon-pause hidden onclick="falconRecord('{{ cam.id }}', this)"
+                      class="px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-white">Pause</button>
+              <button type="button" data-falcon-recenter onclick="falconRecenter('{{ cam.id }}')"
+                      title="The gimbal finds its mechanical centre again. The camera turns: keep it free to move."
+                      class="px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-white">Centre gimbal</button>
+            </div>
             <button type="button" onclick="falconSet('{{ cam.id }}', {remove: true})"
                     class="px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-white">📱 Use a phone for this camera instead</button>
           </div>
@@ -3683,6 +3693,7 @@
     const FALCON = {{ falcon_options|tojson }};
     const falcon = {cam: null, status: {}, setup: []};
     const FALCON_RECORD = {recording: 'running', paused: 'paused', countdown: 'starting'};
+    const FALCON_CALIBRATION = {needed: 'not centred yet', busy: 'centring …', ok: 'centred'};
     function falconSdText(sd) {
       if (!sd.present) return 'no SD card';
       if (!sd.ready) return 'SD card must be formatted';
@@ -3711,11 +3722,24 @@
         if (f.firmware) detail.push('firmware ' + f.firmware);
         if (f.host) detail.push(f.host);
         if (f.sd) detail.push(falconSdText(f.sd));
-        if (f.record && f.record.error === 1001) detail.push('cannot record: no SD card');
+        if (f.record && f.record.problem) detail.push('cannot record: ' + f.record.problem);
         else if (f.record && f.record.state !== 'idle') detail.push('SD recording: ' + (FALCON_RECORD[f.record.state] || f.record.state)
           + (f.record.state === 'recording' && f.record.seconds ? ' ' + fmtClock(f.record.seconds) : ''));
+        if (f.calibration) detail.push('gimbal ' + (FALCON_CALIBRATION[f.calibration.state] || 'state ' + f.calibration.raw));
         if (f.dropped) detail.push(`${f.dropped} packets not delivered`);
         box.querySelector('[data-falcon-detail]').textContent = detail.join(' · ');
+        const state = f.record ? f.record.state : 'idle';
+        const busy = ['recording', 'paused', 'countdown'].includes(state);
+        const connected = ['waiting', 'live'].includes(f.state);
+        const rec = box.querySelector('[data-falcon-record]');
+        rec.dataset.command = busy ? 'stop' : 'start';
+        rec.textContent = busy ? '■ Stop SD recording' : '● Record on SD card';
+        rec.disabled = !connected || (!busy && f.sd && !f.sd.present);
+        const pause = box.querySelector('[data-falcon-pause]');
+        pause.hidden = !['recording', 'paused'].includes(state);
+        pause.dataset.command = state === 'paused' ? 'resume' : 'pause';
+        pause.textContent = state === 'paused' ? 'Continue' : 'Pause';
+        box.querySelector('[data-falcon-recenter]').disabled = !connected || busy;
         const quality = box.querySelector('[data-falcon-quality]');
         if (!quality.options.length) quality.innerHTML = FALCON.qualities.map(([key, label]) => `<option value="${esc(key)}">${esc(label)}</option>`).join('');
         if (document.activeElement !== quality) quality.value = f.quality;
@@ -3729,6 +3753,15 @@
         mode.disabled = !(f.modes || []).length;
         if (document.activeElement !== mode && f.mode !== undefined) mode.value = String(f.mode);
       }
+    }
+
+    async function falconRecord(cam, button) {
+      button.disabled = true;   // the Falcon takes a few seconds to answer
+      await falconSet(cam, {record: button.dataset.command});
+    }
+
+    function falconRecenter(cam) {
+      if (confirm('The Falcon turns to find its centre. Is it free to move, and not on air?')) falconSet(cam, {recenter: true});
     }
 
     async function falconSet(cam, change) {

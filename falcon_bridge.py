@@ -293,6 +293,8 @@ class FalconCamera:
         self._threads = []
         self._restart = threading.Event()   # quality changed: ask for the stream again
         self._rate = (0, time.monotonic(), 0, 0)  # bytes, time, frames at the last measurement
+        self._boundary_start = 0.0          # time of a start that asked for the pitch boundary (0 = none)
+        self._record_answer = threading.Event()
 
     # --- public
     def start(self):
@@ -337,7 +339,73 @@ class FalconCamera:
             return True, f"Mode set: {falcon.mode_label(mode)}"
         return False, "The Falcon did not accept the mode"
 
+    RECORD_ANSWER_S = 6
+
+    def record(self, command):
+        """SD recording on the Falcon itself: start, pause, resume or stop; (ok, text).
+        Blocks until the Falcon has answered, RECORD_ANSWER_S at most."""
+        link = self._link
+        if command not in falcon.RECORD_COMMANDS:
+            return False, "Unknown recording command"
+        if not link or not link.connected:
+            return False, "The Falcon is not connected"
+        start = command == "start"
+        if start:
+            sd = self.status().get("sd")
+            if sd and not sd["present"]:
+                return False, "There is no SD card in the Falcon"
+        self._record_answer.clear()
+        # A start first asks for the pitch boundary; without one the Falcon refuses and the
+        # start is sent again without it (see _record_event).
+        self._boundary_start = time.monotonic() if start else 0.0
+        link.publish("ALR", falcon.record_payload(command, boundary=start))
+        link.publish("AKR", b"\x01")
+        if not self._record_answer.wait(self.RECORD_ANSWER_S):
+            return False, "The Falcon did not answer"
+        record = self.status().get("record") or {}
+        problem = falcon.record_error(record.get("error"))
+        if problem:
+            return False, "The Falcon cannot record: " + problem
+        return True, {"start": "SD recording started", "pause": "SD recording paused",
+                      "resume": "SD recording continues", "stop": "SD recording stopped"}[command]
+
+    def recenter(self):
+        """The gimbal finds its mechanical centre again: the motors sweep, so the camera must be
+        free to move. Not while it records (the sweep would be in the file)."""
+        link = self._link
+        if not link or not link.connected:
+            return False, "The Falcon is not connected"
+        if (self.status().get("record") or {}).get("state") in ("recording", "paused", "countdown"):
+            return False, "Stop the SD recording first"
+        link.publish("CVR", b"\x01")
+        link.publish("CUR", b"\x01")
+        return True, "The Falcon centres its gimbal: keep it free to move"
+
     # --- internals
+    def _record_event(self, payload):
+        """AMR: the answer to a record command, or a change the Falcon reports by itself."""
+        record = falcon.parse_record_event(payload)
+        if not record:
+            return
+        asked, link = self._boundary_start, self._link
+        if record["error"] or record["state"] != "idle":
+            self._boundary_start = 0.0      # this is the answer to the start
+        if record["error"] == falcon.NO_BOUNDARY and asked and time.monotonic() - asked < 5 and link:
+            link.publish("ALR", falcon.record_payload("start"))
+            return
+        self._set(record=record)
+        self._record_answer.set()
+
+    def _record_state(self, payload):
+        """AKA carries no error code: a refusal stays shown until the next command."""
+        record = falcon.parse_record_state(payload)
+        if not record:
+            return
+        before = self.status().get("record") or {}
+        if record["state"] == "idle" and before.get("state") == "idle" and before.get("error"):
+            record["error"] = before["error"]
+        self._set(record=record)
+
     def _set(self, **changes):
         with self._lock:
             before = dict(self._status)
@@ -397,9 +465,12 @@ class FalconCamera:
         self._set(state="connecting", text="Connecting …", host=self.host, firmware=info["firmware"])
         link = self._link = Link(self.host)
         link.subscribe("AJR", lambda t, p: self._set(battery=falcon.parse_battery(p)))
-        link.subscribe("AKA", lambda t, p: self._set(record=falcon.parse_record_state(p)))
-        link.subscribe("AMR", lambda t, p: self._set(record=falcon.parse_record_event(p)))
+        link.subscribe("AKA", lambda t, p: self._record_state(p))
+        link.subscribe("AMR", lambda t, p: self._record_event(p))
         link.subscribe("CSA", lambda t, p: self._set(sd=falcon.parse_sd(p)))
+        for topic in ("CWR", "CUA"):  # pushed by the Falcon, and the answer to CUR
+            link.subscribe(topic, lambda t, p: self._set(calibration=falcon.parse_calibration(p)))
+        link.publish("CUR", b"\x01")
         connack = threading.Event()
         link.subscribe(falcon.monitor_topic(self._controller, self.fid, "#"),
                        lambda t, p: t.endswith("/_connack") and connack.set())

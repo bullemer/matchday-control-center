@@ -335,3 +335,23 @@ For field evaluation collect overlapping fixed views of real play. Include midfi
 - [Program switching and audio](../media_engine.py), [session and ISO recording](../recordings.py) and [dashboard API](../app.py)
 
 The proposed modules, fields, metrics and release gates above are design work. The baseline descriptions refer to the revision at the top. No hardware-specific multi-camera mode is required.
+
+## Fast cuts (moving cameras)
+
+Switched on under Cameras → "Fast cuts". `fast_switcher.FastSwitcher` decodes every match camera
+all the time and publishes one continuous local feed; the program relay reads that feed, so a
+cut is a change of picture at the next frame, not a new relay (about 0.2 s at the viewer instead
+of about 2.6 s). The clock is this computer's: a frame is placed by when it arrived, with the
+smallest delay seen per camera, so jitter does not shake the picture. There is no reference
+camera and nothing to calibrate; a camera that drops out is not available until it is back, and
+the program keeps running. Cameras are not aligned to each other: a cut can jump by the
+difference of their delays (typically 0.1 to 0.3 s).
+
+- Sound: one match camera (the one switched on in the mixer) through every cut.
+- Reporting cameras, replay, picture-in-picture and split use the regular relay; the supervisor
+  puts the fast program back afterwards.
+- Auto ("Arm automatic cuts"): executes the AI suggestions (picture scores, no pitch maps, so
+  Falcon and Chameleon cameras that follow play are fine). The operator's cut wins and holds
+  Auto for 10 s; Auto waits, and stays armed, during replay or a reporting camera.
+- Check: `venv/bin/python tests/fast_smoke.py --inputs 4 --height 1080`.
+- The setting is not kept over a restart of the Control Center.

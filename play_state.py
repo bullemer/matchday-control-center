@@ -55,7 +55,7 @@ class Play:
                     uncertainty_m=round((1 if reliable else 4)+max(dist(v[:2], pos) for v in votes.values()), 2))
 
 
-def rank(scores, state, settings, pitch, automatic=False):
+def rank(scores, state, settings, pitch, automatic=False, plain=False):
     play = state.get('play') or {}
     # Roles and coverage need the play estimate of the synchronised program. Without it the
     # plain picture scores stand: only manual-only slots are left out.
@@ -69,7 +69,8 @@ def rank(scores, state, settings, pitch, automatic=False):
         role, policy = info['shot_role'], info['shot_policy']
         if policy['selection'] == 'manual':
             continue
-        if not live and not automatic:
+        # plain: the fast program cuts between moving cameras, which have no place on the pitch.
+        if plain or (not live and not automatic):
             ranked[c], reasons[c] = score, 'Picture and action score'
             continue
         zone = shot_policy.zone_for(role, policy)

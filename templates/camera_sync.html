@@ -39,6 +39,15 @@
 <dialog id="sync-board" aria-label="Calibration board. Tap to close" style="width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:#111;cursor:pointer" onclick="this.close()">
   <span id="sync-count" style="position:absolute;top:3%;left:3%;background:#222;color:white;padding:6px 12px;border-radius:6px;font-size:14px"></span>
 </dialog>
+<div class="mb-4 rounded-lg border border-cyan-800 bg-slate-900 p-3 text-sm text-slate-300" id="fast-panel">
+  <div class="flex flex-wrap gap-3 items-center">
+    <span class="font-semibold text-white">Fast cuts</span>
+    <button id="fast-toggle" class="rounded-lg bg-slate-700 px-3 py-2 text-white" onclick="fastToggle()">Switch on</button>
+    <button id="fast-arm" hidden class="rounded-lg bg-red-700 px-3 py-2 text-white" onclick="productionAction('arm')">Arm automatic cuts</button>
+    <span id="fast-state" aria-live="polite"></span>
+  </div>
+  <p class="mt-2 text-slate-400">All match cameras are kept ready, so a cut takes a fraction of a second instead of two to three. Works with moving cameras (Falcon, Chameleon): nothing to calibrate. One match camera supplies the sound (the one switched on in the mixer). Needs more computing power. Automatic cuts follow the AI suggestions: enable AI and Suggest first. Your own cut always wins and holds Auto for 10 seconds.</p>
+</div>
 <details class="mb-4 rounded-lg border border-slate-700 bg-slate-900 p-3 text-sm text-slate-300" id="production-panel">
   <summary class="cursor-pointer font-semibold">Aligned program · experimental <span class="text-brand-cyan" id="sync-mode">Off</span></summary>
   <div class="mt-3 space-y-3">

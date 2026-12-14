@@ -461,8 +461,11 @@ def arm():
     if not (_settings["enabled"] and _settings["suggest"] and _proc and _proc.poll() is None):
         raise ValueError("Enable AI analysis and Suggest first")
     state = _read_state()
-    mapped = _verified_views(state, _ready_scores(state))
-    media_engine.arm_director(state.get("aligned"), mapped)
+    if media_engine.production_status().get("mode") == "fast":
+        media_engine.arm_fast()
+    else:
+        mapped = _verified_views(state, _ready_scores(state))
+        media_engine.arm_director(state.get("aligned"), mapped)
     with _lock:
         _suggester.candidate = None
         _suggester.current = None
@@ -481,16 +484,20 @@ def _update_suggestion(now=None, direct=False):
     group = state.get("aligned")
     production = media_engine.production_status()
     armed = production["armed"]
+    # The fast program cuts between moving cameras: no pitch maps, picture scores only.
+    fast = production.get("mode") == "fast"
     if group and (not 0 <= time.monotonic() - group["mono"] < .75 or
-                  state.get("geometry") != pitch_map.revision(effective_pitch())):
+                  (not fast and state.get("geometry") != pitch_map.revision(effective_pitch()))):
         scores = {}
     if armed:
         approved = media_engine.auto_angles(group)
-        if not approved or not approved <= _verified_views(state, scores) or not _proc or _proc.poll() is not None:
+        if fast:
+            pass  # nothing approved right now: Auto waits (see media_engine._fast_angles)
+        elif not approved or not approved <= _verified_views(state, scores) or not _proc or _proc.poll() is not None:
             media_engine.disarm("Check analysis freshness, pitch maps and frozen views")
             approved = set()
         scores = {c: s for c, s in scores.items() if c in approved}
-    scores, reasons = play_state.rank(scores, state, media_engine.shot_settings(), _pitch['pitch'], armed)
+    scores, reasons = play_state.rank(scores, state, media_engine.shot_settings(), _pitch['pitch'], armed, plain=fast)
     with _lock:
         if on_air != _on_air["cam"]:
             _on_air.update(cam=on_air, since=now)

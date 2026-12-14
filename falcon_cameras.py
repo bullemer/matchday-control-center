@@ -123,6 +123,23 @@ def set_mode(cam, mode):
     return running.set_mode(mode)
 
 
+def record(cam, command):
+    """SD recording on the Falcon (start, pause, resume, stop). Blocks for a few seconds."""
+    with _lock:
+        running = _running.get(cam)
+    if not running:
+        return False, "The Falcon is not connected"
+    return running.record(command)
+
+
+def recenter(cam):
+    with _lock:
+        running = _running.get(cam)
+    if not running:
+        return False, "The Falcon is not connected"
+    return running.recenter()
+
+
 # ---------------------------------------------------------------- finding
 def local_networks():
     """IPv4 networks this computer is on that can carry a camera ("192.168.1.0/24", …)."""
@@ -204,6 +221,9 @@ def status():
                         "quality_label": falcon.quality_label(entry["quality"])}
             if "mode" in live:
                 out[cam]["mode_label"] = falcon.mode_label(live["mode"])
+            problem = falcon.record_error((live.get("record") or {}).get("error"))
+            if problem:
+                out[cam]["record"] = {**live["record"], "problem": problem}
         return out
 
 

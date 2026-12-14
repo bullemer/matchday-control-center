@@ -1325,3 +1325,26 @@ test('shot policy persists and automatic cuts require a calibrated program', asy
   await expect(select).toBeDisabled();
   await expect(select).toHaveValue('manual');
 });
+
+test('fast cuts show their state and offer Auto only on the program', async ({page}) => {
+  await page.goto('/');
+  await expect(page.locator('#connection-status')).toHaveText('Connected');
+  await page.locator('[data-tab-btn="cams"]').click();
+  await expect(page.locator('#fast-state')).toHaveText('Off');
+  await expect(page.locator('#fast-arm')).toBeHidden();
+  const base = {fast: true, mode: 'fast', running: true, ready: {cam1: true, cam2: false}, armed: false,
+    attached: false, note: 'Waits for the program to run', frames: 10, hold_s: 0, approved: [], error_ms: {}};
+  await page.evaluate(p => renderFast(p), base);
+  await expect(page.locator('#fast-toggle')).toHaveText('Switch off');
+  await expect(page.locator('#fast-state')).toContainText('Waits for the program to run');
+  await expect(page.locator('#fast-state')).toContainText('✓');
+  await expect(page.locator('#fast-arm')).toBeHidden();
+  await expect(page.locator('#production-panel')).toBeHidden();
+  await page.evaluate(p => renderFast(p), {...base, attached: true, note: '', last_cut_ms: 33.4});
+  await expect(page.locator('#fast-state')).toContainText('On program');
+  await expect(page.locator('#fast-state')).toContainText('last cut 33 ms');
+  await expect(page.locator('#fast-arm')).toBeVisible();
+  await page.evaluate(p => renderFast(p), {...base, attached: true, armed: true});
+  await expect(page.locator('#fast-state')).toContainText('Auto armed');
+  await expect(page.locator('#fast-arm')).toBeHidden();
+});
