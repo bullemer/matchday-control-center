@@ -127,7 +127,9 @@ class ManagerTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         base = Path(self.tmp.name)
-        self.patches = [patch.object(ad, 'SETTINGS', base / 'ai-director.json'), patch.object(ad, 'OUT', base / 'out')]
+        self.ready = {cam: {'eligible': True} for cam in ad.media_engine.MATCH_CAMERAS}
+        self.patches = [patch.object(ad.media_engine, 'camera_readiness', return_value=self.ready),
+                        patch.object(ad, 'SETTINGS', base / 'ai-director.json'), patch.object(ad, 'OUT', base / 'out')]
         for p in self.patches:
             p.start()
         ad._settings.update(enabled=False, fps=5, suggest=False)
@@ -163,7 +165,7 @@ class ManagerTests(unittest.TestCase):
     def test_status_reads_fresh_worker_state_only(self):
         ad.OUT.mkdir(parents=True)
         state = {'updated': time.time(), 'phase': 'running', 'gpu': 'GPU', 'busy': 0.2, 'recommended': 'cam2',
-                 'cams': {'cam2': {'online': True, 'score': 70}}}
+                 'cams': {'cam2': {'online': True, 'frame_t': time.time(), 'score': 70}}}
         (ad.OUT / 'state.json').write_text(json.dumps(state))
         class Alive:
             error = ''
@@ -238,30 +240,53 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(set(json.loads((ad.OUT / 'pitch.json').read_text())['cams']), set())
             ad._pitch.update(pitch=dict(pm.DEFAULT_PITCH), cams={})
 
+    def test_recovering_stale_and_frozen_feeds_cannot_win(self):
+        frame = dict(online=True, score=90, frame_t=time.time())
+        self.ready['cam1']['eligible'] = False
+        state = {'cams': {'cam1': frame, 'cam2': dict(frame, frame_t=time.time()-5),
+                          'cam3': dict(frame, quality={'frozen': True}), 'cam4': dict(frame, score=50)}}
+        self.assertEqual(ad._ready_scores(state), {'cam4': 50})
+        self.ready['cam1']['eligible'] = True
+        self.assertEqual(ad._ready_scores(state), {'cam1': 90, 'cam4': 50})
+
+    def test_manual_shot_is_neither_suggested_nor_interrupted(self):
+        ad._settings.update(enabled=True, suggest=True)
+        state = {'updated': time.time(), 'cams': {'cam1': {'online': True, 'frame_t': time.time(), 'score': 15},
+                                                  'cam2': {'online': True, 'frame_t': time.time(), 'score': 95}}}
+        with patch.object(ad, '_read_state', return_value=state), \
+                patch.object(ad.media_engine, 'get_stream_status', return_value={'active_camera': 'cam1'}):
+            for eligible in ({'cam1'}, {'cam2'}):
+                for cam in self.ready:
+                    self.ready[cam]['eligible'] = cam in eligible
+                with patch.object(ad.media_engine, 'director_cameras', return_value=eligible):
+                    for _ in range(12):
+                        self.assertIsNone(ad._update_suggestion(now=1000 + _))
+
     def test_suggestions_from_worker_scores_and_on_air_camera(self):
+        base = time.time()
         ad.OUT.mkdir(parents=True)
         def state(c1, c3):
             (ad.OUT / 'state.json').write_text(json.dumps({'updated': time.time(), 'phase': 'running', 'cams': {
-                'cam1': {'online': True, 'score': c1}, 'cam3': {'online': True, 'score': c3}, 'cam5': {'online': True, 'score': 99}}}))
+                'cam1': {'online': True, 'frame_t': time.time(), 'score': c1}, 'cam3': {'online': True, 'frame_t': time.time(), 'score': c3}, 'cam5': {'online': True, 'frame_t': time.time(), 'score': 99}}}))
         stream = {'active_camera': 'cam1', 'replay': {'active': False}, 'layout': {'mode': 'single'}}
         ad._settings.update(enabled=True, suggest=True)
         with patch.object(ad.media_engine, 'get_stream_status', side_effect=lambda: stream):
             state(40, 74)
             for t in range(0, 12):
-                ad._update_suggestion(now=1000 + t)
+                ad._update_suggestion(now=base + t)
             sug = ad.suggestion()
             self.assertEqual((sug['cam'], sug['on_air']), ('cam3', 'cam1'))   # cam5 (reporter) never suggested
             stream['replay']['active'] = True                                 # replay: no suggestions
-            ad._update_suggestion(now=1013)
+            ad._update_suggestion(now=base + 13)
             self.assertIsNone(ad.suggestion())
             stream['replay']['active'] = False
             for t in range(14, 30):
-                ad._update_suggestion(now=1000 + t)
+                ad._update_suggestion(now=base + t)
             self.assertEqual(ad.suggestion()['cam'], 'cam3')
             self.assertTrue(ad.ignore_suggestion())
             self.assertIsNone(ad.suggestion())
             ad._settings['suggest'] = False
-            self.assertIsNone(ad._update_suggestion(now=1031))
+            self.assertIsNone(ad._update_suggestion(now=base + 31))
         self.assertEqual((ad._stats['ignored'], ad._stats['lead lost']), (1, 1))
         log = (ad.OUT / 'suggestions.csv').read_text().splitlines()
         self.assertEqual(log[0], 'time,suggested,score,on_air,on_air_score,shown_s,outcome')

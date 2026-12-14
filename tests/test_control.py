@@ -796,9 +796,10 @@ class MediaTests(unittest.TestCase):
             users=config['authInternalUsers']
             self.assertEqual((users[0]['user'],users[0]['pass']),('camera','cam-secret'))
             self.assertEqual(users[0]['permissions'],[{'action':'publish','path':'~^(cam1|cam2|cam3|cam4|cam5|cam6)$'}])
-            self.assertEqual(users[1]['permissions'],[{'action':'read'}])  # no password: nobody on the LAN may publish
+            self.assertEqual(users[1]['permissions'],[{'action':'read','path':'~^(program|final|monitor|cam1|cam2|cam3|cam4|cam5|cam6)(_preview)?$'}])
+            self.assertIn({'action':'read','path':'aligned'},users[2]['permissions'])
             self.assertEqual(users[2]['ips'],['127.0.0.1','::1'])
-            self.assertIn({'action':'publish','path':'~^(program|final|monitor|cam1|cam2|cam3|cam4|cam5|cam6)(_preview)?$'},users[2]['permissions'])
+            self.assertIn({'action':'publish','path':'~^(program|final|aligned|monitor|cam1|cam2|cam3|cam4|cam5|cam6)(_preview)?$'},users[2]['permissions'])
         # H.265 cameras get an on-demand H.264 preview for the browser
         preview=config['paths']['cam5_preview']
         self.assertIn('rtsp://127.0.0.1:8554/cam5 ',preview['runOnDemand'])

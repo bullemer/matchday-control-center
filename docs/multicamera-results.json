@@ -1,0 +1,172 @@
+{
+  "ten_minute_1080p": {
+    "running": true,
+    "current": "cam1",
+    "reference": "cam1",
+    "delay_ms": 1267,
+    "resolution": [
+      1920,
+      1080
+    ],
+    "frames": 19180,
+    "cuts": 100,
+    "underruns": 0,
+    "audio_gaps": 0,
+    "problem": "",
+    "ready": {
+      "cam1": true,
+      "cam2": true,
+      "cam3": true,
+      "cam4": true
+    },
+    "error_ms": {
+      "cam1": -0.08,
+      "cam2": 0.03,
+      "cam3": -0.04,
+      "cam4": -0.37
+    },
+    "last_cut_ms": 26.25,
+    "p95_ms": 28.0,
+    "worst_ms": 29.15,
+    "peak_kib": 1396260,
+    "source_av_p95_ms": 40.0,
+    "av_pulses": 603,
+    "av_p95_ms": 43.0,
+    "av_worst_ms": 43.0,
+    "decoded": 18097,
+    "changes": 100,
+    "wrong_steps": 0,
+    "cut_errors": 0,
+    "video_gap_ms": 34.0,
+    "audio_gap_ms": 22.0,
+    "tone_ratio": 1.0,
+    "av_end_delta_ms": -24.0,
+    "aligned_decode_p95_ms": 62.83,
+    "program_decode_p95_ms": 164.05,
+    "program_decode_worst_ms": 166.2
+  },
+  "director_1080p": {
+    "running": true,
+    "current": "cam1",
+    "reference": "cam1",
+    "delay_ms": 1267,
+    "resolution": [
+      1920,
+      1080
+    ],
+    "frames": 1077,
+    "cuts": 102,
+    "underruns": 0,
+    "audio_gaps": 0,
+    "problem": "",
+    "ready": {
+      "cam1": true,
+      "cam2": true,
+      "cam3": true,
+      "cam4": true
+    },
+    "error_ms": {
+      "cam1": 0.0,
+      "cam2": -0.0,
+      "cam3": -0.0,
+      "cam4": 0.0
+    },
+    "last_cut_ms": 29.5,
+    "p95_ms": 36.06,
+    "worst_ms": 37.89,
+    "av_pulses": 18,
+    "av_p95_ms": 40.0,
+    "av_worst_ms": 40.0,
+    "decoded": 580,
+    "changes": 100,
+    "wrong_steps": 0,
+    "cut_errors": 0,
+    "video_gap_ms": 34.0,
+    "audio_gap_ms": 22.0,
+    "tone_ratio": 1.0,
+    "av_end_delta_ms": 4.0,
+    "aligned_decode_p95_ms": 70.69,
+    "program_decode_p95_ms": 170.89,
+    "program_decode_worst_ms": 172.3
+  },
+  "director_720p": {
+    "running": true,
+    "current": "cam1",
+    "reference": "cam1",
+    "delay_ms": 767,
+    "resolution": [
+      1280,
+      720
+    ],
+    "frames": 1067,
+    "cuts": 102,
+    "underruns": 0,
+    "audio_gaps": 0,
+    "problem": "",
+    "ready": {
+      "cam1": true,
+      "cam2": true
+    },
+    "error_ms": {
+      "cam1": 0.0,
+      "cam2": -0.21
+    },
+    "last_cut_ms": 30.2,
+    "p95_ms": 30.27,
+    "worst_ms": 30.98,
+    "av_pulses": 19,
+    "av_p95_ms": 28.0,
+    "av_worst_ms": 28.0,
+    "decoded": 580,
+    "changes": 100,
+    "wrong_steps": 0,
+    "cut_errors": 0,
+    "video_gap_ms": 34.0,
+    "audio_gap_ms": 22.0,
+    "tone_ratio": 1.0,
+    "av_end_delta_ms": 4.0,
+    "aligned_decode_p95_ms": 64.38,
+    "program_decode_p95_ms": 198.99,
+    "program_decode_worst_ms": 205.57
+  },
+  "cpu_detector_720p": {
+    "running": true,
+    "current": "cam1",
+    "reference": "cam1",
+    "delay_ms": 767,
+    "resolution": [
+      1280,
+      720
+    ],
+    "frames": 758,
+    "cuts": 100,
+    "underruns": 0,
+    "audio_gaps": 0,
+    "problem": "",
+    "ready": {
+      "cam1": true,
+      "cam2": true
+    },
+    "error_ms": {
+      "cam1": -0.58,
+      "cam2": -0.82
+    },
+    "last_cut_ms": 18.91,
+    "p95_ms": 35.77,
+    "worst_ms": 38.45,
+    "av_pulses": 18,
+    "av_p95_ms": 50.0,
+    "av_worst_ms": 50.0,
+    "decoded": 577,
+    "changes": 100,
+    "wrong_steps": 0,
+    "cut_errors": 0,
+    "video_gap_ms": 34.0,
+    "audio_gap_ms": 22.0,
+    "tone_ratio": 1.0,
+    "av_end_delta_ms": -24.0,
+    "aligned_decode_p95_ms": 70.45,
+    "program_decode_p95_ms": 170.45,
+    "program_decode_worst_ms": 175.73
+  }
+}

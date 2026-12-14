@@ -6,6 +6,7 @@
   <title>⚽ Matchday Live Control Center</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
   <script src="{{ url_for('static', filename='qrcode.js') }}"></script>
+  <script src="{{ url_for('static', filename='camera-sync.js') }}"></script>
   <script>
     try {
       if (localStorage.getItem('mcc-outdoor-mode') === 'true') {
@@ -344,6 +345,7 @@
   </style>
 </head>
 <body class="min-h-screen pb-8">
+  <button id="auto-stop" hidden type="button" class="fixed bottom-4 right-4 z-50 rounded-lg bg-red-700 px-4 py-3 text-white font-bold" onclick="productionAction('disarm')">Stop Auto</button>
   <p id="connection-status" role="status" class="text-center text-sm text-slate-300 p-2">Connecting…</p>
 
 
@@ -653,6 +655,7 @@
         <span class="text-xs text-slate-400 font-normal">(Tap to scan QR or copy on camera phones)</span>
         <span id="camera-links-network" class="text-xs text-brand-cyan font-normal"></span>
       </h2>
+      {% include 'camera_sync.html' %}
       {% for role, title, hint in [('match', '⚽ Match cameras', 'film the game'), ('report', '🎤 Reporting cameras', 'interviews and surroundings · heard while in the picture · recorded on their own')] %}
       <h3 class="text-sm font-semibold text-slate-300 {{ 'mt-5' if role == 'report' else '' }} mb-2">{{ title }} <span class="text-xs text-slate-500 font-normal">{{ hint }}</span></h3>
       <div class="grid grid-cols-1 sm:grid-cols-2 {{ 'lg:grid-cols-4' if role == 'match' else '' }} gap-4">
@@ -662,6 +665,12 @@
             <span class="font-semibold text-white truncate">{{ '🎤' if role == 'report' else '📹' }} <span data-cam-label="{{ cam.id }}">{{ cam.label }}</span> <span class="text-xs text-slate-500 font-normal">key {{ cam.key }}</span></span>
             <span id="cam-badge-{{ cam.id }}" class="text-xs px-2 py-0.5 rounded font-bold bg-slate-700 text-slate-400">OFFLINE</span>
           </div>
+          <div class="flex items-center justify-between gap-2 mb-2 text-xs">
+            <span data-device="{{ cam.id }}" class="text-slate-400"></span>
+            <button type="button" data-binding="{{ cam.id }}" hidden
+                    class="shrink-0 rounded bg-slate-700 px-2 py-1 text-slate-200 hover:bg-slate-600"></button>
+          </div>
+          <div data-recovery="{{ cam.id }}" class="text-xs text-slate-400 mb-2" role="status"></div>
           <div class="grid grid-cols-2 gap-2 mb-2">
             <input data-cam-edit="label" data-cam="{{ cam.id }}" value="{{ cam.label }}" maxlength="24" aria-label="{{ cam.label }} name"
                    onchange="saveCameraInfo('{{ cam.id }}', 'label', this.value)" class="dest-input text-xs" placeholder="Name">
@@ -678,11 +687,40 @@
               <option value="tracking" {{ 'selected' if cam.mount == 'tracking' else '' }}>🤖 Tracking (XbotGo, gimbal)</option>
               <option value="handheld" {{ 'selected' if cam.mount == 'handheld' else '' }}>✋ Handheld</option>
             </select>
-            <label class="flex items-center gap-1 text-slate-300" title="The shot to use when nobody sees the ball (one camera)">
+            <select data-cam-edit="shot_role" data-cam="{{ cam.id }}" aria-label="{{ cam.label }} shot role"
+                    onchange="saveCameraInfo('{{ cam.id }}', 'shot_role', this.value)" class="dest-input text-xs py-1"
+                    title="Shot role for this slot. Manual roles clear the wide fallback and exclude AI suggestions.">
+              {% for value, name in [('unassigned', 'Choose shot role'), ('main', 'Main'), ('left_goal', 'Left goal'),
+                                     ('right_goal', 'Right goal'), ('tactical', 'Tactical'),
+                                     ('close_up', 'Close-up · manual'), ('mobile', 'Mobile · manual')] %}
+              <option value="{{ value }}" {{ 'selected' if cam.shot_role == value else '' }}>{{ name }}</option>
+              {% endfor %}
+            </select>
+            <label class="flex items-center gap-1 text-slate-300" title="One wide fallback for the match. Unavailable for manual roles.">
               <input type="checkbox" data-cam-edit="wide" data-cam="{{ cam.id }}" {{ 'checked' if cam.wide else '' }}
-                     onchange="saveCameraInfo('{{ cam.id }}', 'wide', this.checked)"> 🔭 Wide shot
+                     onchange="saveCameraInfo('{{ cam.id }}', 'wide', this.checked)"> 🔭 Wide fallback
             </label>
           </div>
+          <details class="text-xs mb-3 text-slate-300">
+            <summary class="cursor-pointer">Shot policy</summary>
+            <div class="grid grid-cols-2 gap-2 mt-2">
+              {% for field, label, options in [
+                ('selection','Director', [('manual','Manual only'),('suggest','Suggest'),('auto','Allow Auto')]),
+                ('zone','Coverage', [('role','Role default'),('pitch','Full pitch'),('left_penalty_area','Left box'),('right_penalty_area','Right box')]),
+                ('tracking','Tracking', [('local','Device setting'),('required','Require tracking'),('stationary','Stationary')]),
+                ('zoom','Zoom', [('operator','Operator'),('limited','Limit zoom'),('locked','Lock controls')])] %}
+              <label>{{ label }}
+                <select class="dest-input w-full" data-policy="{{ field }}" data-cam="{{ cam.id }}" onchange="savePolicy(this)">
+                  {% for value, name in options %}<option value="{{ value }}">{{ name }}</option>{% endfor %}
+                </select>
+              </label>
+              {% endfor %}
+              {% for field, label, low, high in [('approach_m','Box margin (m)',0,25),('max_zoom','Zoom limit (×)',0.5,20)] %}
+              <label>{{ label }}<input class="dest-input w-full" type="number" step="0.5" min="{{ low }}" max="{{ high }}" data-policy="{{ field }}" data-cam="{{ cam.id }}" onchange="savePolicy(this)"></label>
+              {% endfor %}
+            </div>
+            <p class="mt-2">Coverage guides shot selection. Set physical limits on the camera. Auto requires a fixed mapped view and separate arming.</p>
+          </details>
           {% endif %}
           {% if role == 'report' %}
           <label class="flex items-center gap-2 text-xs text-slate-300 mb-2">
@@ -835,6 +873,9 @@
                     data-base="tile-cut"><span data-cut-state>—</span></button>
             <span data-ai-chip="{{ cam.id }}" class="ai-chip" hidden>⭐ AI</span>
           </div>
+          {% if cam.role == 'match' %}
+          <div data-shot-label="{{ cam.id }}" class="text-xs text-slate-400 truncate" hidden></div>
+          {% endif %}
           <div data-phone-box="{{ cam.id }}" data-compact class="phone-status hidden items-center justify-between gap-1 text-xs mt-1">
             <span data-phone-info class="truncate text-slate-400"></span>
             <span data-phone-zoom-off class="shrink-0 text-slate-500" style="display:none"
@@ -2540,6 +2581,8 @@
         document.getElementById('ai-suggest-cam').textContent = camLabel(cam);
         document.getElementById('ai-suggest-why').textContent = sug.on_air
           ? `(${Math.round(sug.score)} vs ${Math.round(sug.on_air_score)} for ${camLabel(sug.on_air)} on air)` : `(${Math.round(sug.score)})`;
+        if (sug.reason) document.getElementById('ai-suggest-why').textContent +=
+          ' · ' + sug.reason + (sug.tick != null ? ' · frame ' + sug.tick : '') + ' · ' + Math.max(0, Math.ceil(sug.expires-Date.now()/1000)) + 's left';
         document.getElementById('ai-suggest-accept').textContent = `▶ Cut to ${camLabel(cam)}`;
       }
       CAMERA_IDS.forEach(c => {
@@ -3027,13 +3070,24 @@
 
     function renderCameraNames(list) {
       state.cameraList = list;
+      renderPolicies(list);
       for (const cam of list) {
         document.querySelectorAll(`[data-cam-label="${cam.id}"]`).forEach(el => { el.textContent = cam.label; });
         document.querySelectorAll(`[data-cam-edit][data-cam="${cam.id}"]`).forEach(el => {
-          if (document.activeElement === el) return;
+          if (el.dataset.camEdit === 'wide') {
+            el.disabled = cam.shot_policy?.selection === 'manual' || ['close_up', 'mobile'].includes(cam.shot_role);
+          }
+          if (document.activeElement === el && !el.disabled) return;
           if (el.type === 'checkbox') el.checked = !!cam[el.dataset.camEdit];
           else el.value = cam[el.dataset.camEdit];
         });
+        const shot = document.querySelector(`[data-shot-label="${cam.id}"]`);
+        if (shot) {
+          const option = document.querySelector(`[data-cam-edit="shot_role"][data-cam="${cam.id}"]`)?.options;
+          const name = cam.shot_role !== 'unassigned' && Array.from(option || []).find(o => o.value === cam.shot_role)?.text;
+          shot.textContent = [name, cam.wide && 'Wide fallback'].filter(Boolean).join(' · ');
+          shot.hidden = !shot.textContent;
+        }
         document.querySelectorAll(`[data-cam-protocol][data-cam="${cam.id}"]`).forEach(el => {
           const on = el.dataset.camProtocol === cam.protocol;
           el.className = 'py-1.5 font-semibold ' + (on ? 'bg-brand-blue text-white' : 'bg-slate-700 text-slate-300');
@@ -3070,6 +3124,57 @@
     }
 
     // Phone status (battery, temperature) and remote zoom from the Matchday Camera app.
+    function renderRecovery(feeds, active) {
+      for (const cam of CAMERA_IDS) {
+        const el = document.querySelector(`[data-recovery="${cam}"]`);
+        const feed = feeds[cam];
+        if (!feed) { el.textContent = ''; continue; }
+        const ready = feed.state === 'ready';
+        const detail = ready ? (feed.eligible ? '' : 'Manual only') : feed.reason;
+        el.textContent = [cam === active && 'ON AIR', feed.state.toUpperCase(), detail].filter(Boolean).join(' · ');
+        el.className = 'text-xs mb-2 ' + (ready ? 'text-emerald-400' : feed.state === 'offline' ? 'text-slate-400' : 'text-brand-amber');
+        el.title = 'Stream generation ' + feed.generation + '. Input health only. Timing alignment is not measured.';
+      }
+    }
+
+    function renderBindings(bindings, reports) {
+      for (const cam of CAMERA_IDS) {
+        const label = document.querySelector(`[data-device="${cam}"]`);
+        const button = document.querySelector(`[data-binding="${cam}"]`);
+        const direct = camInfo(cam).falcon;
+        const bound = bindings[cam];
+        const report = reports[cam];
+        const device = bound || report?.device;
+        button.hidden = true;
+        if (direct) {
+          label.textContent = 'Falcon · ' + direct.id;
+          continue;
+        }
+        if (!device) {
+          label.textContent = report ? 'Legacy phone · no ID' : 'No phone bound';
+          continue;
+        }
+        const phone = device.installation_id.slice(0, 8);
+        const mount = device.mount_id ? ' + Chameleon ' + device.mount_id.slice(0, 8) : '';
+        const status = bound?.conflict ? '⚠ Different device rejected' :
+          bound ? (report ? 'Bound' : 'Bound · offline') : 'Unbound';
+        label.textContent = status + ' · Phone ' + phone + mount;
+        const release = !!bound;
+        button.hidden = false;
+        button.textContent = release ? 'Release' : 'Bind';
+        button.onclick = async () => {
+          if (!confirm(`${release ? 'Release' : 'Bind'} phone ${phone}${mount} ${release ? 'from' : 'to'} ${cam}? This applies to phone reports and controls only.`)) return;
+          const {ok, data} = await apiRequest('/api/cameras/' + cam + '/binding', {
+            installation_id: device.installation_id, mount_id: device.mount_id, release
+          });
+          if (ok) {
+            renderBindings(data.bindings, release ? {...lastReports, [cam]: null} : lastReports);
+            showToast(release ? 'Device released' : 'Device bound', 'success');
+          } else showToast(data.error || 'Could not change binding', 'error');
+        };
+      }
+    }
+
     function renderCameraReports(reports) {
       lastReports = reports;
       renderMatchZoom();
@@ -4911,6 +5016,10 @@
       renderCameraInputs(data.camera_inputs || {});
       followRatings = data.follow_ratings || {};
       followExperiments = data.follow_experiments || {};
+      renderTiming(data.camera_sync);
+      renderProduction(data.production);
+      renderRecovery(data.camera_readiness || {}, data.stream?.active_camera);
+      renderBindings(data.camera_bindings || {}, data.camera_reports || {});
       renderCameraReports(data.camera_reports || {});
       renderFalcons(data.falcons || {});
       state.suggestion = data.director_suggestion || null;

@@ -81,6 +81,7 @@ class FollowRatingTests(unittest.TestCase):
 class FollowRatingRouteTests(unittest.TestCase):
     def test_the_phone_gets_its_rating_back(self):
         import app as a
+        self.enterContext(patch.object(a.falcon_cameras, "_assigned", {}))
         fr.reset(); cc.reset()
         self.addCleanup(fr.reset); self.addCleanup(cc.reset)
         client = a.app.test_client()

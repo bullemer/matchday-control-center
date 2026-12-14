@@ -1,0 +1,59 @@
+<details class="mb-4 rounded-lg border border-slate-700 bg-slate-900 p-3" id="sync-panel">
+  <summary class="cursor-pointer font-semibold text-slate-200">Camera timing <span id="sync-summary" class="ml-2 text-xs text-brand-cyan">Off</span></summary>
+  <div class="mt-3 space-y-3 text-sm text-slate-300">
+    <p>Measure the same visible event across angles. Each selected camera uses an extra decoder. Program video and audio stay unchanged.</p>
+    <div class="flex flex-wrap gap-3 items-center">
+      <label>Reference
+        <select id="sync-reference" class="dest-input text-xs">
+          {% for c in cameras if c.role == 'match' %}
+          <option value="{{ c.id }}" {{ 'selected' if c.wide else '' }}>{{ c.short }} · {{ c.label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      {% for c in cameras if c.role == 'match' %}
+      <label><input type="checkbox" data-sync-cam="{{ c.id }}" checked> {{ c.short }}</label>
+      {% endfor %}
+      <button id="sync-toggle" type="button" class="rounded-lg bg-cyan-600 px-3 py-2 text-white font-semibold" onclick="toggleTiming()">Start measuring</button>
+    </div>
+    <div id="sync-live" hidden>
+      <p class="mb-2">Point each camera at this screen so the board fills the center third of every image. Hold cameras steady. Run the board once the readers are ready, then repeat after at least a minute to estimate drift.</p>
+      <button id="sync-show" type="button" class="rounded-lg bg-slate-700 px-3 py-2 text-white" onclick="showTimingBoard()">Show calibration board · 13 s</button>
+      <span class="text-xs text-slate-400">Alternates light and dark. Tap the board or press Esc to cancel.</span>
+      <div class="overflow-x-auto mt-3">
+        <table class="w-full text-xs text-left whitespace-nowrap">
+          <thead class="text-slate-400"><tr>
+            {% for title in ['Input', 'State', 'Arrival Δ', 'PTS correction', 'Drift', 'Check p95', 'Events', 'Age'] %}
+            <th class="p-2">{{ title }}</th>
+            {% endfor %}
+          </tr></thead>
+          <tbody id="sync-rows"></tbody>
+        </table>
+      </div>
+      <p class="text-xs text-slate-400 mt-2">Positive arrival Δ means the event reached this reader later than the reference. Add the PTS correction to the local timestamp at the calibration point. Neither number is absolute camera latency. Check p95 measures error on held-out transitions. The target is below 33.3 ms at 30 fps.</p>
+      <details class="mt-2"><summary class="cursor-pointer">Pairwise checks and frame timestamps</summary>
+        <div id="sync-pairs" class="text-xs text-slate-300 mt-2 space-y-1"></div>
+      </details>
+    </div>
+  </div>
+</details>
+<dialog id="sync-board" aria-label="Calibration board. Tap to close" style="width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:#111;cursor:pointer" onclick="this.close()">
+  <span id="sync-count" style="position:absolute;top:3%;left:3%;background:#222;color:white;padding:6px 12px;border-radius:6px;font-size:14px"></span>
+</dialog>
+<details class="mb-4 rounded-lg border border-slate-700 bg-slate-900 p-3 text-sm text-slate-300" id="production-panel">
+  <summary class="cursor-pointer font-semibold">Aligned program · experimental <span class="text-brand-cyan" id="sync-mode">Off</span></summary>
+  <div class="mt-3 space-y-3">
+    <p>Measure at least two 16:9 feeds first. Prepare adds a local encoder and delayed previews. Check these against the same action before taking the program. Turn off Follow and use reference sound or mute camera audio.</p>
+    <div class="flex flex-wrap gap-2 items-center">
+      <select aria-label="Buffer resolution" id="sync-size" class="dest-input"><option>720p</option><option>1080p</option></select>
+      <label>Delay (ms) <input id="sync-delay" type="number" value="750" min="300" max="1500" class="dest-input w-24"></label>
+      {% for action, label in [('prepare','Prepare buffer'),('take','Take aligned program'),('detach','Return to regular program'),('stop','Stop buffer')] %}
+      <button onclick="productionAction('{{ action }}')" id="sync-{{ action }}" class="rounded-lg bg-slate-700 px-3 py-2">{{ label }}</button>
+      {% endfor %}
+    </div>
+    <p id="sync-health"></p>
+    <div id="sync-previews" class="grid grid-cols-2 gap-3"></div>
+    <p id="sync-play"></p>
+    <p>Auto can change the live program. Enable AI and Suggest, map the pitch and allow Auto on a fixed tactical wide reference and another fixed camera. Check framing and identity before arming. Manual cuts hold Auto for 10 seconds. Replay or changed inputs require rearming.</p>
+    <button id="sync-arm" class="rounded-lg bg-red-700 px-3 py-2 text-white" onclick="productionAction('arm')">Arm automatic cuts</button>
+  </div>
+</details>

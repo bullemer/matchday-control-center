@@ -192,10 +192,144 @@ destination and the recorder copy it from there.
   on its own (copy only, on air or not) into `recordings/<id>/iso/`, a new part after
   each reconnect. When the recording is saved they become MP4s, listed under
   "🎤 Reporting cameras" with their start time in the match recording.
-- **Names and positions** of all cameras are edited on their cards in 🎥 Cams. Match
-  cameras also have a **mount** (📌 fixed, 🤖 tracking — XbotGo or gimbal, ✋ handheld)
-  and one may be the **🔭 wide shot** (the fallback when nobody sees the ball). Both
-  are for automatic cutting later.
+- **Camera assignments** live on the 🎥 Cams cards. Choose a mount (fixed, tracking or
+  handheld) and a shot role for each match slot. For example, use a tracking Chameleon
+  as Main, a Falcon at Right goal and a fixed Tactical view as the **wide fallback**.
+  Only one slot can be the fallback. Existing wide cameras start as Tactical.
+- **Close-up and Mobile** are manual only. Choosing either clears that slot's fallback,
+  removes it from AI suggestions and blocks automatic cuts to it. Manual cuts still work.
+  Reporter slots remain manual. Other roles label the multiview and recording metadata
+  and retain existing scoring. Roles stay with the slot when a phone reconnects or a
+  Falcon takes its place. Assigning a role sends no movement commands.
+
+### Remember a phone or Chameleon
+
+1. Select the intended slot in Matchday Camera. For Chameleon choose **Tracking** on the
+   dashboard and select the physical mount on Android. Verify the correct mount moves off air.
+2. Open **Cams** and compare the eight-character phone code with the Android follow switch
+   or iPhone dashboard status. For a Chameleon also compare the mount code with the Android
+   chooser. Check the preview and click **Bind**. Each phone and mount can belong to one slot.
+3. Reconnect using that slot. Control Center remembers the binding across restarts. A
+   conflicting report leaves the saved assignment in place. If replacing equipment, stop
+   the old publisher and use **Release** before binding the replacement. Roles stay with
+   their slots. A direct Falcon uses the existing Falcon assignment and removal controls.
+
+Legacy phones can report to unbound slots. Binding checks self-reported device IDs for
+controls, settings and phone uploads. Keep the camera password enabled. SRT and RTMP still
+use their own publishing credentials. Verify the preview before cutting or restoring calibration.
+
+### Camera recovery
+
+The **Cams** card shows on-air tally separately from input health. A phone can report
+before publishing. **Discovered** means it is reporting without a binding. **Identified**
+means the bound phone is reporting. Both are still waiting for video.
+
+When a publisher starts or changes, its slot enters **Stabilizing**. The media supervisor
+requires a video track, two consecutive increases in incoming bytes and at least three
+seconds of observation. At the usual two-second polling interval this takes about four
+seconds from detection. A stall, counter reset, replacement publisher or prolonged loss
+of status removes the input from automatic selection. Other slots keep their progress.
+
+**Checking** means a bound phone owes a fresh report or its stream has not been confirmed.
+For a bound tracking Chameleon, check that the gimbal is connected and tracking is on.
+Use the phone or the existing dashboard controls to resume tracking. A Falcon must have
+a live bridge. **Conflict** means another device tried to use the slot. Check the assignments.
+The warning clears 45 seconds after the last conflicting report.
+
+**Ready** indicates stable input traffic. The AI Director additionally checks the age of
+the decoded frame and excludes frozen pictures. These checks do not measure synchronization
+or prove the camera is still aimed correctly. Manual cuts remain available. Recovery
+does not initiate a new pan, zoom, tracking session or automatic cut.
+
+### Measure camera timing before kickoff
+
+Open **Cams → Camera timing**. Choose two to four match inputs and a reference (prefer
+the fixed wide), then **Start measuring**. The inspector opens one additional read-only
+RTSP decoder per selected input. Start with two on a busy laptop. It only measures timing.
+It leaves the program, audio, AI reader, camera settings and cut policy unchanged.
+
+1. With the cameras off air, aim them at one screen. Fill the center third of every
+   picture with the same screen. Wait for the selected inputs to show Reference or
+   Learning. **Show calibration board** alternates between light and dark for about
+   13 seconds. Keep the screen visible and the browser tab in front. Esc cancels.
+2. Wait for the next dashboard update. The reader needs eight recognizable transitions
+   with the expected spacing. A regular blink or a missed edge is insufficient. If a
+   camera stays in Learning, check framing, focus and screen brightness, then repeat.
+   Outside controlled lighting, check that the board count advanced on each input.
+3. Repeat with the same readers running after at least a minute for a drift estimate.
+   Prefer several runs over ten minutes. Frame quantization makes small drift hard to
+   distinguish over short intervals. Check again at halftime. **Stop measuring** frees
+   the decoders and discards the session. Closing the panel keeps measurement running.
+
+| Reading | Interpretation |
+|---|---|
+| Arrival Δ | Median difference between packet delivery times at the two probes for the last eight matched events. Positive means later than the reference. Includes reader buffering. |
+| PTS correction | Add this to that reader's local media timestamp at the calibration anchor to align it with the reference. RTSP readers can have different clock origins. Never use this number as an SRT delay setting. |
+| Drift | Estimated correction rate in parts per million from matched events at least 60 seconds apart. A positive value means the correction increases over time. |
+| Check p95 | 95th percentile of absolute alignment errors on two held-out edges per run. With just two checks it is the larger error. A small value alone cannot demonstrate live switching accuracy. |
+| Age | Time since the last matched board. Measurements expire after 15 minutes. A reconnect or timestamp reset requires a new board. |
+
+The probe keeps the last eight recognized runs per input in memory. A pair needs both
+boards to finish within four seconds of each other. Pairwise details include the worst
+held-out error, raw PTS, time base, frame count and demux-to-decode time. Degraded means
+at least one frame of p95 error at 30 fps or an estimated correction above 1,000 ppm.
+Measurement alone leaves the program untouched. All offsets are relative to the reference.
+
+For offline checks run `venv/bin/python scripts/benchmark_sync.py` for synthetic ±50 ppm
+cases, or add two to four recording paths containing the same board runs in the same order.
+The first recording is the reference for its pairs. File decoding does not measure live
+arrival differences. Run `venv/bin/python tests/sync_smoke.py` for a 12-frame loopback
+test with FFmpeg and the local MediaMTX binary.
+
+### Rehearse a synchronized program
+
+This is an experimental, opt-in mode. Keep a regular camera available and read
+[the validation results](docs/multicamera-validation.md) before using it. No device
+firmware updates are required.
+
+1. Choose **Cams → Shot policy** on each match slot. Selection, coverage, box margin,
+   tracking preference and dashboard zoom limits persist with the slot. The role chooses
+   a default zone. Left and right refer to the calibrated pitch. Close-up, mobile and
+   reporter views stay manual. Local tracking stays on the Falcon, Chameleon rig or phone.
+   A coverage setting cannot constrain a physical motor. A dashboard zoom lock does
+   not prevent someone touching the phone.
+2. Measure two to four 16:9 feeds together. Use a fixed tactical wide as the reference.
+   Under **Cams → Aligned program**, select 720p or 1080p and a delay (300–1500 ms).
+   Allow extra headroom for Wi-Fi jitter. Try 1250 ms for four cameras. **Prepare buffer**
+   starts a separate local encoder. Its actual delay rounds up to whole 30 fps frames
+   and can increase for slow feeds. Check each preview, signed frame error, video holds
+   and audio fills. Avoid using a buffer that accumulates holds or fills.
+3. Disable Follow and select only the reference camera for field sound, or mute camera
+   inputs. The mixer adds the buffer duration to the USB mic delay. Check it by ear. **Take aligned program** changes the
+   program immediately, including an active broadcast or recording. Existing camera
+   buttons cut on the shared timeline. **Return to regular program** detaches the relay.
+   **Stop buffer** also releases buffered media. Stop measurement separately.
+4. For analysis, restore the actual match framing after using the timing board. Set
+   pitch landmarks on fixed views. Use at least five well-spaced marks and check the
+   fit. Enable AI Director, then Suggest. While a buffer is running, the worker analyzes
+   its time-matched views. Play shows detections, short predictions, nearby players
+   or uncertainty. The half-second forecast assumes a grounded ball and steady motion.
+   A goal proposal needs corroboration and room in the actual frame.
+5. For a supervised rehearsal only, choose **Allow Auto** on the fixed tactical wide
+   reference and at least one other fixed, mapped and ready angle. Verify the devices,
+   framing and pitch maps in person. Take the aligned program, then **Arm automatic cuts**.
+   **Stop Auto** disarms immediately. Permissions persist, arming is temporary. Manual
+   cuts hold Auto for ten seconds. Ignore, clock changes, stale analysis, replay and
+   changes to approved views cancel automation. Check status and rearm explicitly.
+   Auto never sends movement commands. A moving Falcon or Chameleon can contribute
+   video and be cut manually. Its moving image has no valid fixed ground projection.
+
+Switching to a reporter, a layout, replay or a relay rebuild can return to the regular
+program. Check the mode before resuming. Returning from a delayed feed can jump forward
+in match time. Measurements expire after 15 minutes. A missing selected picture is
+held for at most 15 frames before the aligned publisher stops. The ordinary watchdog
+can restore a healthy regular feed. There is no unattended full-match failover guarantee.
+A new measurement and framing check are necessary after a camera reconnects.
+
+The local AI worker receives the latest aligned JPEG group through a private temporary
+directory. Each group replaces the previous one. With a recording active and AI suggestions
+enabled, the session folder can contain a sampled, versioned `director.jsonl` with
+timing, play, scores and decisions. The ordinary cut log remains the record of takes.
 
 ### Material for automatic cutting
 
@@ -455,8 +589,10 @@ failed actions use an error HTTP status and `{ "ok": false, ... }`.
 | POST | `/api/recordings/<id>/finalize` | Join an unfinished recording's parts |
 | POST | `/api/recordings/<id>/delete` | Delete a recording with its clips |
 | GET | `/recordings/<id>/<file>` | Watch a recorded file; `?download=1` to download |
-| POST | `/api/switch/<cam_id>` | Select cam1…cam6; optional `source`: `manual` (default) or `auto` (auto-director: match cameras only, not within 10 s of a manual cut) |
-| POST | `/api/cameras/<cam_id>` | `label` (name), `position` (e.g. "Left goal"); saved in `data/cameras.json` |
+| POST | `/api/switch/<cam_id>` | Operator cut to cam1…cam6. External requests cannot authorize automatic cuts. |
+| POST | `/api/cameras/<cam_id>` | Save slot settings including `shot_role` and partial `shot_policy` updates in `data/cameras.json` |
+| POST | `/api/production` | `action` is prepare, take, detach, stop, arm or disarm. Prepare accepts `profile` and `delay_ms`. |
+| GET | `/api/production/preview/<cam>` | Current aligned JPEG when available |
 | GET | `/api/falcon/find` | XbotGo Falcons on the laptop's networks: id, address, firmware, slot in use |
 | POST | `/api/cameras/<cam>/falcon` | `{id, host?, quality?}` take a Falcon's picture directly into the slot; `{remove: true}`; `{quality}`; `{mode}` (sport mode) |
 | GET, POST | `/api/falcon/setup` | GET: Falcons that can be put onto a Wi-Fi; POST `{id, route: network\|hotspot, host?, ssid, password}` sends the network to the Falcon |

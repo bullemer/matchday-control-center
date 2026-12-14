@@ -59,6 +59,13 @@ class CameraControlTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             cc.request_zoom('cam4', step=1)
 
+    def test_operator_zoom_cap_applies_to_steps_and_absolute_targets(self):
+        cc.record_report('cam3', dict(REPORT, zoom=1.5))
+        self.assertEqual(cc.request_zoom('cam3', step=1, ceiling=1.6), 1.6)
+        self.assertEqual(cc.request_zoom('cam3', zoom=8, ceiling=2), 2)
+        with self.assertRaises(ValueError):
+            cc.request_zoom('cam3', wide=True, ceiling=.5)
+
     def test_long_poll_answers_at_once_on_zoom_and_times_out_otherwise(self):
         cc.record_report('cam3', dict(REPORT, zoom=1.0))
         t0 = time.monotonic()
@@ -83,6 +90,31 @@ class PhoneActionTests(unittest.TestCase):
         self.phone = dict(REPORT, mode='gimbal', control_session='phone-A', stream='stopped',
                           gimbal='disconnected', tracking=False)
         cc.record_report('cam1', self.phone)
+
+    def test_app_restart_keeps_the_pitch_still_and_drops_requests(self):
+        jpeg = b'\xff\xd8' + b'0' * 64 + b'\xff\xd9'
+        with patch.object(cc, '_stills', {'cam1': {'jpeg': jpeg, 'at': time.time(), 'heading': None, 'fov': None}}), \
+                patch.object(cc, '_zoom_requests', {'cam1': {'zoom': 2.0, 'seq': 5, 'at': time.time()}}):
+            cc.record_report('cam1', dict(self.phone, control_session='after-restart'))
+            self.assertIn('cam1', cc._stills)
+            self.assertNotIn('cam1', cc._zoom_requests)
+
+    def test_slot_limits_are_enforced_with_ordinary_commands(self):
+        phone = dict(self.phone, gimbal='ready', tracking=True, zoom=4.0, zoom_min=0.6, zoom_max=10.0, remote_zoom=True)
+        answer = cc.record_report('cam1', phone, stored=lambda: cc.enforce('cam1', ceiling=2.0, stationary=True))
+        self.assertEqual(answer['zoom'], 2.0)
+        self.assertEqual(answer['action']['name'], 'stop_tracking')
+        # Within the limits nothing is sent.
+        cc.reset()
+        calm = dict(phone, zoom=1.5, tracking=False)
+        answer = cc.record_report('cam1', calm, stored=lambda: cc.enforce('cam1', ceiling=2.0, stationary=True))
+        self.assertIsNone(answer['zoom'])
+        self.assertNotIn('action', answer)
+        # A phone whose gimbal controls the zoom is left alone.
+        cc.reset()
+        answer = cc.record_report('cam1', dict(phone, remote_zoom=False, tracking=False),
+                                  stored=lambda: cc.enforce('cam1', ceiling=2.0))
+        self.assertIsNone(answer['zoom'])
 
     def test_multiline_inference_error_survives_report_cleanup(self):
         report = cc.clean_report({"detector_problem": "Inference failed\nUnexpected output"})
@@ -230,6 +262,7 @@ class CameraReportApiTests(unittest.TestCase):
     def setUp(self):
         import app as a
         self.a = a
+        self.enterContext(patch.object(a.falcon_cameras, '_assigned', {}))
         cc.reset()
         a.app.config['OPERATOR_PASSWORD'] = 'pw'
         self.client = a.app.test_client()

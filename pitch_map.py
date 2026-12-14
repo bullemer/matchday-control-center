@@ -348,3 +348,10 @@ class PitchBall:
             return None
         return {"x": round(self.pos[0], 1), "y": round(self.pos[1], 1), "age": round(now - self.t, 2),
                 "cam": self.cam, "conf": round(self.conf, 2)}
+
+
+def revision(data):
+    """Match the worker's calibration to the exact map set selected by the operator."""
+    import hashlib
+    import json
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:20]

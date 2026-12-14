@@ -395,6 +395,19 @@ def _live_window_at(session, offset):
     return None
 
 
+def director_event(sid, event):
+    """Optional one-Hz diagnostics. Never invoked on a frame or mux thread."""
+    try:
+        folder = _dir(sid)
+        if not (folder / "session.json").exists() or free_bytes() < MIN_FREE_KEEP + JOIN_MARGIN:
+            return False
+        with (folder / "director.jsonl").open("a") as out:
+            out.write(json.dumps({"v": 1, "wall": _now(), **event}, allow_nan=False) + "\n")
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def add_cut(sid, camera, source, mode="single", secondary=None, wall=None):
     """Log what went on air: camera (or "replay"), who chose it (start, manual, auto, replay)
     and the layout, at its place on the recording timeline and in wall-clock time."""

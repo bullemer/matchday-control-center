@@ -731,6 +731,18 @@ test('match camera mount, wide shot, separate recording switch', async ({page}) 
   const mount = page.waitForRequest(r => r.url().endsWith('/api/cameras/cam3') && r.postDataJSON().mount === 'tracking');
   await page.locator('[data-cam-edit="mount"][data-cam="cam3"]').selectOption('tracking');
   await mount;
+  const roles = page.locator('[data-cam-edit="shot_role"]');
+  await expect(roles).toHaveCount(4);
+  const role = roles.nth(1);
+  const fallback = page.locator('[data-cam-edit="wide"][data-cam="cam2"]');
+  await role.selectOption('close_up');
+  await expect(fallback).toBeDisabled();
+  await role.selectOption('left_goal');
+  await expect(fallback).toBeEnabled();
+  await page.reload();
+  await page.locator('[data-tab-btn="cams"]').click();
+  await expect(role).toHaveValue('left_goal');
+  await expect(page.locator('[data-shot-label="cam2"]')).toHaveText('Left goal');
   await page.locator('[data-cam-edit="wide"][data-cam="cam1"]').check();
   await page.locator('[data-cam-edit="wide"][data-cam="cam2"]').check();
   await expect(page.locator('[data-cam-edit="wide"][data-cam="cam1"]')).not.toBeChecked();  // one wide shot
@@ -1076,6 +1088,7 @@ test('AI Director suggest mode: switch, bar and glowing tile on Main, pulsing cu
   await expect(page.locator('#connection-status')).toHaveText('Connected');
   await expect(page.locator('#ai-suggest-bar')).toBeHidden();          // suggest mode off
   await page.locator('[data-tab-btn="director"]').click();
+  await expect(page.locator('#director-status')).toHaveText(/Off|Running/);
   await page.locator('#director-enabled').check();
   await expect(page.locator('#director-suggest')).toBeEnabled();
   const on = page.waitForRequest(r => r.url().endsWith('/api/director') && r.method() === 'POST' && r.postDataJSON().suggest === true);
@@ -1212,4 +1225,103 @@ test('Gimbal controls follow phone feedback and disappear on a fixed mount', asy
   await expect(panel.getByRole('button', {name: 'Start stream'})).toBeDisabled();
   mount = 'fixed';
   await expect(panel).toBeHidden();
+});
+
+test('bind and release a Chameleon with its reporting phone', async ({page}) => {
+  const device = {installation_id: 'a1234567-0000-4000-8000-0123456789ab', mount_id: 'b1234567-0000-4000-8000-0123456789ab'};
+  const report = await page.request.post('/api/camera-report/cam4', {headers: {'X-Camera-Password':'browser-camera'}, data: {...device, mode:'gimbal'}});
+  expect(report.status()).toBe(200);
+  await page.goto('/');
+  await page.locator('[data-tab-btn="cams"]').click();
+  const label = page.locator('[data-device="cam4"]');
+  const button = page.locator('[data-binding="cam4"]');
+  await expect(label).toContainText('Phone a1234567 + Chameleon b1234567');
+  page.on('dialog', d => d.accept());
+  await button.click();
+  await expect(button).toHaveText('Release');
+  await page.reload();
+  await page.locator('[data-tab-btn="cams"]').click();
+  await expect(label).toContainText('Bound');
+  expect((await page.request.post('/api/camera-report/cam4', {headers: {'X-Camera-Password':'browser-camera'}, data: {}})).status()).toBe(409);
+  await expect(label).toContainText('Different device rejected');
+  await button.click();
+  await expect(label).toHaveText('No phone bound');
+  await expect(button).toBeHidden();
+});
+
+test('returning camera shows readiness independently of on-air tally', async ({page}) => {
+  let phase = 'stabilizing';
+  await page.route('**/api/status', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.camera_readiness = {cam1: {state: phase, eligible: phase === 'ready', reason: 'Checking incoming video', generation: 2}};
+    data.stream.active_camera = 'cam1';
+    await route.fulfill({response, json: data});
+  });
+  await page.goto('/');
+  await page.locator('[data-tab-btn="cams"]').click();
+  const status = page.locator('[data-recovery="cam1"]');
+  await expect(status).toHaveText('ON AIR · STABILIZING · Checking incoming video');
+  phase = 'ready';
+  await expect(status).toHaveText('ON AIR · READY');
+});
+
+test('timing inspector chooses a reference and shows relative measurements', async ({page}) => {
+  await page.goto('/');
+  await expect(page.locator('#connection-status')).toHaveText('Connected');
+  await page.locator('[data-tab-btn="cams"]').click();
+  await page.locator('#sync-panel summary').first().click();
+  await page.locator('#sync-reference').selectOption('cam1');
+  for (const cam of ['cam3','cam4']) await page.locator(`[data-sync-cam="${cam}"]`).uncheck();
+  const start = page.waitForRequest(r => r.url().endsWith('/api/camera-sync'));
+  await page.locator('#sync-toggle').click();
+  expect((await start).postDataJSON()).toEqual({action:'start', reference:'cam1', cameras:['cam1','cam2']});
+  await expect(page.locator('#sync-rows')).toContainText('offline');
+  await expect(page.locator('#sync-show')).toBeDisabled();
+  await page.route('**/api/status', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    if (data.camera_sync.running) {
+      data.camera_sync.cameras = {cam1:{state:'reference', sequence:10}, cam2:{state:'measured', sequence:10,
+        correction_ms:400, lag_ms:160, events:8, p95_ms:12, age_s:1}};
+    }
+    await route.fulfill({response, json:data});
+  });
+  await expect(page.locator('#sync-rows')).toContainText('400 ms');
+  await expect(page.locator('#sync-rows')).toContainText('160 ms');
+  await page.locator('#sync-show').click();
+  await expect(page.locator('#sync-board')).toBeVisible();
+  await expect(page.locator('#sync-count')).toContainText('1 / 8');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#sync-board')).toBeHidden();
+  await page.locator('#sync-toggle').click();
+  await expect(page.locator('#sync-summary')).toHaveText('Off');
+});
+
+test('shot policy persists and automatic cuts require a calibrated program', async ({page}) => {
+  await page.goto('/');
+  await expect(page.locator('#connection-status')).toHaveText('Connected');
+  await page.locator('[data-tab-btn="cams"]').click();
+  const role = page.locator('[data-cam-edit="shot_role"][data-cam="cam4"]');
+  const select = page.locator('[data-policy="selection"][data-cam="cam4"]');
+  await role.selectOption('right_goal');
+  await select.locator('xpath=ancestor::details[1]/summary').click();
+  await expect(select.locator('option[value="auto"]')).toBeEnabled();
+  const save = page.waitForResponse(r => r.url().endsWith('/api/cameras/cam4') &&
+    r.request().postDataJSON().shot_policy?.selection === 'auto');
+  await select.selectOption('auto');
+  expect((await save).ok()).toBeTruthy();
+  await page.reload();
+  await page.locator('[data-tab-btn="cams"]').click();
+  await expect(select).toHaveValue('auto');
+  await page.locator('#production-panel summary').click();
+  await expect(page.locator('#sync-arm')).toBeHidden();
+  await expect(page.locator('#auto-stop')).toBeHidden();
+  const result = page.waitForResponse(r => r.url().endsWith('/api/production'));
+  await page.locator('#sync-prepare').click();
+  expect((await result).status()).toBe(400);
+  await expect(page.locator('#sync-take')).toBeHidden();
+  await role.selectOption('mobile');
+  await expect(select).toBeDisabled();
+  await expect(select).toHaveValue('manual');
 });

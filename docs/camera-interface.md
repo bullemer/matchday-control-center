@@ -106,6 +106,8 @@ with HTTP 400.
 
 | Field | Type | Meaning |
 |---|---|---|
+| `installation_id` | UUID string | Random persistent ID for this app installation. Keep it across control sessions and network changes. |
+| `mount_id` | UUID string | Selected Android Chameleon in gimbal mode, including while disconnected. Requires `installation_id`. |
 | `app` | string | `<app id> <version>`: `matchday-camera 1.0.0` (Android), `matchday-camera-ios 1.0.0` or `touchline 0.3` (iPhone). At most 40 characters. |
 | `mode` | string | `gimbal`, `fixed` or `reporter` |
 | `battery` | number | 0–100 % |
@@ -133,6 +135,27 @@ with HTTP 400.
 | `supports_actions` | the Control Center understands remote commands |
 | `action` | a remote command, see below |
 | `rating`, `tuning`, `tuning_key`, `detector` | iPhone app only, see section 5 |
+
+### Binding a device
+
+The operator dashboard reads `camera_reports[slot].device` and `camera_bindings[slot]` from
+`GET /api/status`. To bind, send the full IDs from a fresh report to the operator-only
+`POST /api/cameras/<slot>/binding`. Include `"release": true` with those same IDs to release
+even when offline. An Android gimbal needs a selected mount. The iPhone binding identifies
+the phone only. Direct Falcons use the existing Falcon assignment endpoint.
+
+Bindings persist in `data/camera-bindings.json`. Both IDs must match a bound rig. Reinstalling
+the app or changing the mount identifier can require release and another binding. A released
+slot accepts legacy clients. Removing a binding, changing devices or assigning a direct Falcon
+discards pending actions, zoom and cached stills. The slot retains its role and operator settings.
+A slot's zoom limit and "Stationary" setting are enforced through the ordinary answers: when
+a report shows more zoom than the limit (and `remote_zoom` is true) the answer carries a zoom
+request back to the limit; when it shows tracking on a stationary slot, the answer carries the
+`stop_tracking` action. No new fields: an app that follows zoom requests and actions complies.
+IDs prevent accidental mix-ups. They are self-reported and do not authenticate the media stream.
+
+For iPhone still and recording uploads send `X-Installation-ID` with the same UUID as the
+report. Bound slots reject uploads with a missing or mismatched ID.
 
 ### Remote control (gimbal cameras)
 
@@ -175,6 +198,7 @@ These exist for the iPhone app's own AI follow and are optional for other apps:
 | 400 | a field has a wrong value |
 | 401 | camera password missing or wrong |
 | 404 | unknown slot |
+| 409 | conflicting device, direct Falcon, stale binding request or changed assignment |
 | 413 | report, picture or file too large |
 | 507 | the laptop's recordings disk is nearly full |
 

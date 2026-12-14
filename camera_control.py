@@ -12,13 +12,15 @@ import threading
 import time
 import uuid
 
+import camera_identity
+
 HOLD_S = 28.0             # long poll: answer after this at the latest
 REPORT_STALE = 45.0       # seconds: older reports are not shown (phone gone / app stopped)
 ZOOM_STEP = 1.25          # one + / - press
 THERMAL_LEVELS = ("none", "light", "moderate", "severe", "critical", "emergency", "shutdown")
 MODES = ("gimbal", "fixed", "reporter")
 
-_lock = threading.Lock()
+_lock = threading.RLock()
 _changed = threading.Condition(_lock)  # notified on every new zoom request
 _reports = {}             # cam -> cleaned report + "at"
 _zoom_requests = {}       # cam -> {"zoom": float, "seq": int, "at": float}
@@ -212,6 +214,9 @@ def clean_report(data):
     charging = data.get("charging")
     if charging is not None and type(charging) is not bool:
         raise ValueError("charging must be true or false")
+    device = camera_identity.identity(data)
+    if device:
+        report["device"] = device
     report["control"] = _phone_control(data)
     report["charging"] = charging
     report["remote_zoom"] = data.get("remote_zoom") is True
@@ -260,7 +265,109 @@ def _config_key(config):
     return json.dumps(config, sort_keys=True) if config is not None else None
 
 
-def record_report(cam, data, hold=None, tally=None, config=None):
+_assignment_epoch = {}
+
+
+def _clear_device(cam, stills=True):
+    """Forget what belonged to the device in this slot. stills=False: the same phone with a
+    new control session (app restart) keeps its picture for the pitch marking."""
+    _assignment_epoch[cam] = _assignment_epoch.get(cam, 0) + 1
+    for table in (_reports, _commands, _zoom_requests) + ((_stills,) if stills else ()):
+        table.pop(cam, None)
+    _changed.notify_all()
+
+
+def recovery_inputs():
+    """Atomic identity and control snapshot. Keep monotonic timestamps out of the API."""
+    with _lock:
+        reports = get_reports()
+        for cam, item in reports.items():
+            item["seen"] = _reports.get(cam, {}).get("seen", 0)
+        return reports, camera_identity.status()
+
+
+def media_changed(cameras):
+    """Refresh phone status immediately without replaying old steering or zoom requests."""
+    with _changed:
+        for cam in cameras:
+            _commands.pop(cam, None)
+            _zoom_requests.pop(cam, None)
+            if cam in _reports:
+                _reports[cam]["refresh"] = True
+        _changed.notify_all()
+
+
+def bindings():
+    with _lock:
+        return camera_identity.status()
+
+
+def bind_device(cam, data):
+    item = camera_identity.identity(data)
+    release = data.get("release") is True
+    with _changed:
+        report = _reports.get(cam, {})
+        if not release:
+            if not item or report.get("device") != item or time.time() - report["at"] > REPORT_STALE:
+                raise camera_identity.Conflict("Wait for a fresh report from this device")
+            if report["mode"] == "gimbal" and not is_iphone_app(report.get("app")) and "mount_id" not in item:
+                raise camera_identity.Conflict("Select the Chameleon on the phone first")
+        camera_identity.change(cam, item, release)
+        if release:
+            _clear_device(cam)
+        else:
+            for other, old in list(_reports.items()):
+                if other != cam and camera_identity.owner(old.get("device", {}), {cam: item}):
+                    _clear_device(other)
+
+
+def assign_falcon(cam, assign):
+    with _changed:
+        if cam in camera_identity.status():
+            raise camera_identity.Conflict("Release the bound phone before assigning a Falcon")
+        ok, message = assign()
+        if ok:
+            _clear_device(cam)
+        return ok, message
+
+
+def enforce(cam, ceiling=None, stationary=False):
+    """Hold a phone to its slot's limits with the commands it already takes: zoom back to the
+    ceiling when it reports more (the operator there pinched), tracking off on a stationary
+    shot. Silent when the phone does not take such commands; the readiness line says so."""
+    with _changed:
+        report = _reports.get(cam)
+        if not report:
+            return
+        if ceiling is not None and report.get("remote_zoom") and (report.get("zoom") or 0) > ceiling + .01:
+            pending = _zoom_requests.get(cam)
+            if not pending or pending["zoom"] > ceiling + .01 or time.time() - pending["at"] > 5:
+                try:
+                    request_zoom(cam, zoom=ceiling, ceiling=ceiling)
+                except ValueError:
+                    pass
+        if stationary and (report.get("control") or {}).get("tracking"):
+            try:
+                request_action(cam, "stop_tracking")
+            except ValueError:
+                pass
+
+
+def check_upload(cam, installation, *, epoch=None, commit=None):
+    """Check at the start and again when committing a potentially slow upload."""
+
+    with _lock:
+        item = camera_identity.identity({"installation_id": installation}) if installation is not None else None
+        camera_identity.check(cam, item)
+        current = _assignment_epoch.get(cam, 0)
+        if epoch is not None and current != epoch:
+            raise camera_identity.Conflict("Camera assignment changed during upload")
+        if commit:
+            commit()
+        return current
+
+
+def record_report(cam, data, hold=None, tally=None, config=None, accept=None, stored=None):
     """Store a phone's report; returns the answer for the phone. If the phone says which
     zoom request (zoom_seq) and tally it already has and wants to wait, the answer comes as
     soon as either changes, or after hold seconds. tally: callable returning the camera's
@@ -281,8 +388,19 @@ def record_report(cam, data, hold=None, tally=None, config=None):
         wait = min(wait, CONTROL_POLL_S)
     deadline = time.monotonic() + wait
     with _changed:
+        if accept:
+            accept(report.get("device"))
+        previous = _reports.get(cam)
+        if previous and previous.get("device") != report.get("device"):
+            _clear_device(cam)
+        elif previous and (previous.get("control") or {}).get("session") != (control or {}).get("session"):
+            _clear_device(cam, stills=False)
+        epoch = _assignment_epoch.get(cam, 0)
+        report["seen"] = time.monotonic()
         report["at"] = time.time()
         _reports[cam] = report
+        if stored:
+            stored()
         pending = _commands.get(cam)
         if pending and (not control or control["session"] != pending["session"]):
             _commands.pop(cam)
@@ -296,6 +414,8 @@ def record_report(cam, data, hold=None, tally=None, config=None):
                 # For tracking, wait for the gimbal's own state packet.
                 _commands.pop(cam)
         while True:
+            if epoch != _assignment_epoch.get(cam, 0):
+                raise camera_identity.Conflict("Camera assignment changed")
             request = _zoom_requests.get(cam)
             seq = request["seq"] if request else _SEQ_BASE
             left = deadline - time.monotonic()
@@ -314,7 +434,7 @@ def record_report(cam, data, hold=None, tally=None, config=None):
                     and pending["expires"] > time.monotonic() and "error" not in pending
                     and data.get("action_ack") != pending["id"]
                     and (config is None or now_config is not None))
-            if send or seq != known or tally_changed or config_changed or tuning_changed or left <= 0:
+            if report.get("refresh") or send or seq != known or tally_changed or config_changed or tuning_changed or left <= 0:
                 answer = {"zoom": request["zoom"] if request else None, "zoom_seq": seq}
                 if control:
                     answer["supports_actions"] = True
@@ -353,7 +473,7 @@ def get_reports():
             age = now - report["at"]
             if age > REPORT_STALE:
                 continue
-            item = {k: v for k, v in report.items() if k != "at"}
+            item = {k: v for k, v in report.items() if k not in ("at", "seen", "refresh")}
             control = item.pop("control", None)
             if control and age <= CONTROL_TTL:
                 command = _commands.get(cam)
@@ -373,7 +493,7 @@ def get_reports():
         return result
 
 
-def request_zoom(cam, zoom=None, step=None, wide=False):
+def request_zoom(cam, zoom=None, step=None, wide=False, ceiling=None):
     """Operator zoom: an absolute ratio, step +1 / -1 (x1.25), or wide (the phone's minimum)."""
     with _lock:
         report = _reports.get(cam)
@@ -383,6 +503,10 @@ def request_zoom(cam, zoom=None, step=None, wide=False):
             raise ValueError("Remote zoom is off on this phone (gimbal auto zoom is in control)")
         low = report.get("zoom_min") or 1.0
         high = report.get("zoom_max") or 10.0
+        if ceiling is not None:
+            high = min(high, ceiling)
+            if high < low:
+                raise ValueError("Zoom cap is below the available lens range")
         pending = _zoom_requests.get(cam)
         # While the phone still glides to the last request, build on that; otherwise on what
         # the phone reports (the operator there may have pinched since).
