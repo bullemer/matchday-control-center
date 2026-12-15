@@ -6,6 +6,9 @@
   const start = byId('start'), graphic = byId('graphic');
   let config, revision = 0, pending = false, polling = false;
 
+  // The operator's camera names, also in texts from the server ("Waiting for cam1").
+  const named = text => String(text || '').replace(/\bcam\d+\b/g, id => camLabel(id));
+
   function plot(root, sample, totals, preview=null) {
     if (!root.querySelector('canvas')) root.append(byId('board').content.cloneNode(true));
     const find = name => root.querySelector('[data-' + name + ']');
@@ -63,7 +66,7 @@
         ctx.fillText(p.id, x, labelY);
       }
     }
-    find('caption').textContent = [sample.sources.join(' + '), field ? 'Pitch' : 'Image positions',
+    find('caption').textContent = [sample.sources.map(named).join(' + '), field ? 'Pitch' : 'Image positions',
       sample.players.length+' tracks', sample.conflict ? 'Ball disagreement' : ''].filter(Boolean).join(' · ');
     const {home,away,unknown} = totals.seconds;
     const share = home+away ? Math.round(100*home/(home+away)) : null;
@@ -83,7 +86,7 @@
 
   function show(data, force=false) {
     if (!data?.ok) {
-      byId('note').textContent = data?.error || 'Analysis connection lost';
+      byId('note').textContent = named(data?.error || 'Analysis connection lost');
       board.hidden = true;
       byId('air').textContent = '';
       return;
@@ -94,6 +97,10 @@
       data.cameras.forEach(cam => select.add(new Option(cam, cam)));
       select.add(new Option('Aligned cameras', 'aligned'));
     }
+    for (const option of select.options) {
+      const label = option.value === 'aligned' ? option.text : named(option.value);
+      if (option.text !== label) option.text = label;  // renamed or loaded since
+    }
     if (!config || cfg.enabled || config.enabled || force) fields.forEach(k => byId(k).value = cfg[k]);
     config = cfg;
     fields.forEach(k => byId(k).disabled = cfg.enabled);
@@ -102,7 +109,7 @@
     graphic.checked = cfg.graphic;
     graphic.disabled = !cfg.graphic && (!cfg.enabled || data.sample?.mode !== 'pitch');
     byId('air').textContent = data.showing ? 'PROGRAM GRAPHIC ACTIVE' : cfg.graphic ? 'Graphic armed · waiting for live pitch' : '';
-    byId('note').textContent = [data.note, data.warning].filter(Boolean).join(' · ');
+    byId('note').textContent = named([data.note, data.warning].filter(Boolean).join(' · '));
     board.hidden = !data.sample;
     if (data.sample) plot(board, data.sample, data.totals, data.preview);
   }
@@ -118,7 +125,7 @@
     else {
       start.disabled = false;
       graphic.checked = config.graphic;
-      byId('note').textContent = result.data.error;
+      byId('note').textContent = named(result.data.error);
       revision++;
       holdError = Date.now()+4000;
     }

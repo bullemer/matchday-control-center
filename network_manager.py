@@ -15,7 +15,6 @@ import requests
 logger = logging.getLogger(__name__)
 REQUIRED_TCP_PORTS = [5000, 1935, 8888, 8889]
 REQUIRED_UDP_PORTS = [8189, 8890]  # WebRTC previews, SRT cameras
-DEFAULT_HOTSPOT_IP = "10.42.0.1"
 PROFILE = "Matchday-Control-Hotspot"
 PROFILE_FILE = Path(__file__).resolve().parent / "data/hotspot-uuid"
 _network_lock = threading.Lock()
@@ -88,9 +87,6 @@ def _internet_available():
         except requests.RequestException:
             continue
     return False
-
-
-NETWORK_MODES = ("auto", "router")
 
 
 def get_network_status(check_internet=True, mode="auto", router_iface=""):

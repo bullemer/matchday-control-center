@@ -5,7 +5,6 @@ import os
 import resource
 from pathlib import Path
 import subprocess as sp
-import sys
 import tempfile
 import threading
 import time

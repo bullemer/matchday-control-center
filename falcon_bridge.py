@@ -276,7 +276,6 @@ class FalconCamera:
     a function the dashboard supplies (it knows the networks). on_change() is called from
     worker threads whenever status() changed in a way worth showing.
     """
-    STALL_S = 3            # no packet for this long: ask for the stream again
     ACCEPT_S = 5           # the Falcon did not connect for this long: ask again
     MAX_MISSES = 2         # asked this often in vain: start a fresh session (the Falcon forgets
                            # its controller when its Wi-Fi drops, and then ignores the request)
@@ -518,7 +517,7 @@ class FalconCamera:
                 while self._running and link.connected and not self._restart.is_set():
                     packet = listener.receive(peer, buffer)
                     if packet is None:
-                        break  # stalled for STALL_S or closed
+                        break  # nothing for 3 s (see accept) or closed: ask for the stream again
                     depay.push(packet)
                     self._measure(depay, output)
                     if not output.alive():

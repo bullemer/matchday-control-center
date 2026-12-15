@@ -24,8 +24,13 @@ test('Live tactics handles tracking views, live pitch layers and stale graphics'
   await page.goto('/');
   await page.locator('[data-tab-btn="director"]').click();
   const start = page.locator('#tactics-start'), graphic = page.locator('#tactics-graphic');
+  const name = await page.evaluate(() => {
+    const cam = state.cameraList.find(c => c.id === 'cam1');
+    return cam.label;
+  });
+  await expect(page.locator('#tactics-source option').first()).toHaveText(name);
   await start.click();
-  await expect(page.locator('#tactics')).toContainText('Image positions');
+  await expect(page.locator('#tactics')).toContainText(name + ' · Image positions');
   await expect(graphic).toBeDisabled();
   await expect(page.locator('#tactics')).toContainText('Ball observed in 50%');
   await start.click();
@@ -37,6 +42,7 @@ test('Live tactics handles tracking views, live pitch layers and stale graphics'
   await expect(page.locator('#tactics-air')).toContainText('ACTIVE');
   lost=true;
   await expect(page.locator('#tactics canvas')).toBeHidden();
+  await expect(page.locator('#tactics-note')).toHaveText('Waiting for ' + name);
   await expect(page.locator('#tactics-air')).toContainText('waiting');
   await graphic.uncheck();
   await start.click();

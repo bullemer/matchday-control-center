@@ -16,6 +16,12 @@ from tactics import estimate, Fusion, Totals
 log = logging.getLogger(__name__)
 
 
+def max_age():
+    """How old a sample may get. At a low analysis rate the next one takes longer to arrive:
+    room for the wait between two pictures plus one slow detection."""
+    return max(.9, 3 / ai._settings['fps'])
+
+
 class Service:
     def __init__(self):
         self.lock = threading.RLock()
@@ -56,7 +62,7 @@ class Service:
                 self.reset()
                 cfg['graphic'] = False  # always arm separately
             if cfg['graphic'] and not self.config['graphic']:
-                if not self.latest or self.latest['mode'] != 'pitch' or not 0 <= time.time()-self.latest['stamp'] < .9:
+                if not self.latest or self.latest['mode'] != 'pitch' or not 0 <= time.time()-self.latest['stamp'] < max_age():
                     raise ValueError('Wait for a live calibrated pitch')
             self.config = cfg
             if not cfg['graphic']:
@@ -68,7 +74,7 @@ class Service:
 
     def status(self):
         with self.lock:
-            fresh = self.latest and 0 <= time.time()-self.latest['stamp'] < .9
+            fresh = self.latest and 0 <= time.time()-self.latest['stamp'] < max_age()
             return dict(config=self.config, cameras=ai.match_cameras(), sample=self.latest if fresh else None,
                         preview=self.preview if fresh else None, totals=self.totals.report(), showing=bool(fresh and self.showing),
                         note=self.note or ('Waiting for fresh detections' if self.config['enabled'] and not fresh else ''),
@@ -85,7 +91,7 @@ class Service:
 
     def select(self, data, now):
         source = self.config['source']
-        available = {c: v for c, v in data['views'].items() if 0 <= now-v['stamp'] < .9}
+        available = {c: v for c, v in data['views'].items() if 0 <= now-v['stamp'] < max_age()}
         if source != 'aligned':
             if source not in available:
                 raise ValueError('Waiting for '+source)
@@ -94,7 +100,8 @@ class Service:
                 return available
         else:
             available = {c: v for c, v in available.items() if v['mapped']}
-            if len(available) < 2 or not media.tactical_group_valid(data['group'], available):
+            if len(available) < 2 or not media.tactical_group_valid(
+                    data['group'], available, max(.75, 3 / ai._settings['fps'])):
                 raise ValueError('Fusion needs two checked maps and a measured aligned program')
         current = ai.effective_pitch()
         if data['geometry'] != pitch_map.revision(current):
@@ -107,8 +114,14 @@ class Service:
             if (mounts.get(c) != 'fixed' or c not in current['cams']
                     or (report.get('control') or {}).get('tracking') or ready.get(c, {}).get('state') != 'ready'):
                 raise ValueError(f'Check framing and camera readiness for {c}')
-            binding = ready[c]['generation'], report.get('zoom'), data['geometry']
-            if self.bindings.setdefault(c, binding) != binding:
+            # Only this camera's own marks count, not an edit to another camera's map.
+            binding = ready[c]['generation'], current['cams'][c], current['pitch']
+            known, zoom = self.bindings.setdefault(c, (binding, report.get('zoom')))
+            # No zoom known (no report yet, or the phone is quiet for a while) is not a change.
+            if zoom is None:
+                zoom = report.get('zoom')
+                self.bindings[c] = known, zoom
+            if known != binding or report.get('zoom') not in (None, zoom):
                 raise ValueError(f'{c} changed. Check calibration and restart analysis')
         return available
 
@@ -122,10 +135,18 @@ class Service:
         if now >= self.renew:
             ai._write_if_changed(ai.OUT / 'tactics.json', json.dumps(dict(self.config, run=self.run, until=now+12)))
             self.renew = now+4
-        sid = media.tactical_recording()
-        if sid != self.sid:
-            self.sid, self.last_log, self.totals = sid, 0, Totals()
-            self.warning = ''
+        sid, writing = media.tactical_recording()
+        if not sid:
+            self.sid = None  # recording stopped: the totals stay and go on counting
+        elif sid != self.sid:
+            # Continue from this recording's log after Stop/Start or a server restart. While
+            # the recorder restarts, sid stays and so do the totals.
+            self.sid, self.last_log, self.warning = sid, 0, ''
+            try:
+                self.totals = history.totals(sid)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                self.totals = Totals()
+                self.warning = f'Earlier analysis of this recording is unreadable: {exc}'
             self.hide('')
         state = ai._read_state()
         try:
@@ -148,7 +169,7 @@ class Service:
             if not self.latest:
                 return  # Do not reprocess a pre-outage or pre-recording frame.
             if self.config['graphic'] and self.latest['mode'] == 'pitch' and self.latest['players'] and media.tactical_program():
-                self.showing = media.tactical_graphic(self.latest)
+                self.showing = media.tactical_graphic(self.latest, max_age())
                 return
             if not media.tactical_program():
                 media.tactical_graphic()
@@ -166,15 +187,19 @@ class Service:
         self.preview = data.get('preview') if sample['mode'] == 'image' else None
         if stamp - self.last_log >= .4:
             self.last_log = stamp
-            self.totals.add(sample)
-            if sid:
+            # During a recording the live totals count what the log holds, so both agree.
+            count = not sid
+            if writing:
                 try:
-                    if history.append(sid, sample):
+                    count = history.append(sid, sample)
+                    if count:
                         self.warning = ''
                 except (OSError, ValueError) as exc:
                     self.warning = str(exc)
+            if count:
+                self.totals.add(sample)
         draw = self.config['graphic'] and sample['mode'] == 'pitch' and sample['players']
-        self.showing = media.tactical_graphic(sample if draw else None)
+        self.showing = media.tactical_graphic(sample if draw else None, max_age())
 
     def worker(self, stop):
         while not stop.wait(.1):

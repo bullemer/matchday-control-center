@@ -115,7 +115,7 @@ def configure(enabled=None, fps=None, suggest=None):
         _save_settings()
         want = _settings["enabled"]
     if restart or not want or suggest is False:
-        media_engine.disarm()
+        media_engine.disarm("AI Director settings changed")
     if want:
         if restart:
             _stop_worker()
@@ -295,7 +295,7 @@ def set_pitch_map(cam, points):
         else:
             _pitch["cams"].pop(cam, None)
         _save_pitch()
-        media_engine.disarm()
+        media_engine.disarm("Pitch map changed", production=True)
     sync_fences()
     return clean
 
@@ -311,7 +311,7 @@ def set_pitch_size(data):
                 raise ValueError(f"{cam}: {exc}")
         _pitch["pitch"] = pitch
         _save_pitch()
-        media_engine.disarm()
+        media_engine.disarm("Pitch map changed", production=True)
     sync_fences()
     return pitch
 
@@ -388,7 +388,7 @@ def _supervise():
         if not enabled:
             break
         if proc is None or proc.poll() is not None:
-            media_engine.disarm()
+            media_engine.disarm("AI analysis stopped", production=True)
             if proc is not None:
                 _last_error = (proc.error or f"worker exited with code {proc.poll()}").strip()[-400:]
                 _restarts += 1
@@ -413,7 +413,7 @@ def _supervise():
             _update_suggestion(direct=True)
             _rate_followers()
         except Exception:  # a status hiccup must never stop the supervisor
-            media_engine.disarm()
+            media_engine.disarm("AI Director error, see the server log")
             log.exception("AI Director suggestion failed")
         _stop.wait(1.0)
 
@@ -502,7 +502,10 @@ def _update_suggestion(now=None, direct=False):
         if on_air != _on_air["cam"]:
             _on_air.update(cam=on_air, since=now)
         if not _settings["suggest"] or not _settings["enabled"] or _state_age() >= STALE_S:
-            media_engine.disarm()
+            if _settings["suggest"] and _settings["enabled"]:
+                media_engine.disarm("AI analysis stopped", production=True)
+            else:
+                media_engine.disarm("AI Director or Suggest is off")
             _suggester.candidate = None
             if _suggester.current:
                 _log_finished(now, [_suggester._finish(now, "lead lost")])
@@ -561,7 +564,7 @@ def suggestion():
 def ignore_suggestion():
     """The operator dismissed it: that camera rests for a while."""
     global _suggestion
-    media_engine.disarm()
+    media_engine.disarm("Suggestion ignored")
     with _lock:
         done = _suggester.ignore(time.time())
         _suggestion = None
@@ -585,7 +588,7 @@ def start():
 
 def stop():
     global _supervisor, _suggestion
-    media_engine.disarm()
+    media_engine.disarm("AI Director is off")
     _stop.set()
     if _supervisor:
         _supervisor.join(timeout=3)

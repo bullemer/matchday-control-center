@@ -72,6 +72,9 @@ FIFO_PATH = FRAME_PATH.with_name(FRAME_PATH.stem + '.fifo')
 F_SETPIPE_SZ = 1031          # Linux fcntl: pipe buffer size
 
 
+GRAPHIC_HOLD_S = 0.3   # a new scoreboard picture waits this long for the mini-pitch drawn on it
+
+
 class OverlayFeeder:
     """Feeds the current overlay PNG to the encoder through a FIFO (ffmpeg -f image2pipe).
 
@@ -87,8 +90,7 @@ class OverlayFeeder:
         self.frame_path, self.fifo_path = Path(frame_path), Path(fifo_path)
         self._thread = None
         self._stop = threading.Event()
-        self._data, self._mtime = BLANK, None
-        self.frames_written = 0
+        self._data, self._mtime, self._changed = BLANK, None, 0.0
         self.graphic = None  # (base mtime, monotonic expiry, composited PNG, program guard, frame time)
 
     def start(self):
@@ -112,11 +114,17 @@ class OverlayFeeder:
             mtime = self.frame_path.stat().st_mtime_ns
             if mtime != self._mtime:
                 self._data, self._mtime = self.frame_path.read_bytes(), mtime
+                self._changed = time.monotonic()
         except OSError:
             pass
         graphic = self.graphic
-        if graphic and graphic[0] == self._mtime and time.monotonic() < graphic[1] and graphic[3]():
-            return graphic[2]
+        now = time.monotonic()
+        if graphic and now < graphic[1] and graphic[3]():
+            # A running match clock changes the scoreboard every second. Without the short hold
+            # the mini-pitch would blink each time, until it is drawn on the new scoreboard.
+            # An emptied overlay (hidden, replay) is shown at once.
+            if graphic[0] == self._mtime or (now - self._changed < GRAPHIC_HOLD_S and self._data != BLANK):
+                return graphic[2]
         return self._data
 
     def _run(self):
@@ -139,7 +147,6 @@ class OverlayFeeder:
                     data = memoryview(self._current())
                     while data:
                         data = data[os.write(fd, data):]     # blocks until ffmpeg wants more
-                    self.frames_written += 1
             except (BrokenPipeError, OSError):
                 pass                                        # the encoder stopped: wait for the next one
             finally:

@@ -3,7 +3,6 @@ import shutil
 import subprocess
 import threading
 import unittest
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from test_control import EngineStateCase, m

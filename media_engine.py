@@ -1887,8 +1887,10 @@ _disarm_reason = ""
 
 
 def disarm(reason="Operator control", production=False):
-    """End automatic cutting. production=True: the program itself changed (a relay was
-    replaced, a replay runs). The fast program lives through that, so its Auto only pauses."""
+    """End automatic cutting. production=True: something changed that only matters to the
+    aligned program with its fixed, mapped views (a relay was replaced, a replay runs, zoom,
+    gimbal, pitch map) or that passes by itself (the analysis restarts). Auto on the fast
+    program lives through that: it only pauses, see _fast_angles."""
     global _armed, _disarm_reason
     if production and _armed and _armed.get("fast"):
         return
@@ -3812,13 +3814,13 @@ def shutdown_all():
         _mediamtx_proc = None
 
 
-def tactical_group_valid(group, cameras):
+def tactical_group_valid(group, cameras, max_age=.75):
     """Only clock-aligned production permits multi-view estimates. Arrival cuts cannot qualify."""
     engine = _aligned
     if not engine or getattr(engine, 'arrival', False) or engine.done.is_set() or not group:
         return False
     clocks = sync_monitor.status().get('cameras', {})
-    return (group['session'] == engine.session and 0 <= time.monotonic()-group['mono'] < .75
+    return (group['session'] == engine.session and 0 <= time.monotonic()-group['mono'] < max_age
             and all(engine.ready.get(c) and clocks.get(c, {}).get('state') in ('reference', 'measured')
                     and group['tokens'].get(c) is not None
                     and group['tokens'][c] == engine.tokens.get(c) == clocks[c].get('clock_id')
@@ -3829,7 +3831,7 @@ def tactical_program():
     return _layout['mode'] == 'single' and not _replay and _active_camera in MATCH_CAMERAS
 
 
-def tactical_graphic(sample=None):
+def tactical_graphic(sample=None, max_age=.9):
     """Rendered on the analytics thread. An expired or mismatched layer falls back to Score67."""
     feeder = _overlay_feeder
     if not feeder:
@@ -3844,12 +3846,14 @@ def tactical_graphic(sample=None):
     if cached and cached[0] == mtime and cached[4] == sample['stamp']:
         return time.monotonic() < cached[1]
     data = compose(path.read_bytes(), sample)
-    remaining = .9 - (time.time()-sample['stamp'])
+    remaining = max_age - (time.time()-sample['stamp'])
     feeder.graphic = (mtime, time.monotonic()+remaining, data, tactical_program, sample['stamp'])
     return remaining > 0
 
 
 def tactical_recording():
+    """(recording session or None, whether its recorder is writing right now)."""
     session, recorder = _recording, _recorder_proc
-    if session and _want_record and recorder and recorder.healthy():
-        return session
+    if not session or not _want_record:
+        return None, False
+    return session, bool(recorder and recorder.healthy())

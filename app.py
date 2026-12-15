@@ -57,12 +57,12 @@ from media_engine import (ensure_mediamtx, start_mediamtx, get_camera_status, CA
                           make_target, DESTINATIONS, PROFILES, switch_camera, set_audio_source, shutdown_all,
                           get_audio_levels, set_mic_devices, get_mixer, set_mix, set_follow, set_mute,
                           SUPERSEDED, set_layout, CAMERA_IDS, start_recording, stop_recording,
-                          get_recording_status, play_replay, stop_replay, get_replay_status,
+                          get_recording_status, play_replay, stop_replay,
                           add_replay_listener, REPLAY_MARGIN, set_hardware_encoding, load_encoder_setting,
                           resume_state, resume, set_mic_delay, load_audio_setting, set_gate, set_monitor,
                           start_monitor_worker, get_cameras, set_camera_info, load_camera_setting,
                           REPORT_CAMERAS, get_camera_inputs, QUALITY_LABELS, set_iso_match,
-                          load_recording_setting, nvenc_available, generate_mediamtx_config, quality_for,
+                          load_recording_setting, generate_mediamtx_config, quality_for,
                           SRT_LATENCY_MIN, SRT_LATENCY_MAX)
 
 def init_mediamtx():
@@ -258,7 +258,7 @@ def api_endpoint(f):
             return jsonify(ok=False, error=str(exc)), 409
         except (ValueError, TypeError) as exc:
             return jsonify(ok=False, error=str(exc)), 400
-        except Exception as exc:
+        except Exception:
             log.exception("Unhandled error in %s", f.__name__)
             return jsonify({"ok": False, "error": "Operation failed; inspect server logs"}), 500
     return wrapper
@@ -662,7 +662,7 @@ def api_camera_zoom(cam_id):
     limit = {"ceiling": policy["max_zoom"]} if policy["zoom"] == "limited" else {}
     target = camera_control.request_zoom(cam_id, **limit, zoom=data.get("zoom"), step=data.get("step"),
                                          wide=data.get("wide") is True)
-    media_engine.disarm("Check framing after zoom")
+    media_engine.disarm("Check framing after zoom", production=True)
     return jsonify(ok=True, zoom=target)
 
 
@@ -719,7 +719,7 @@ def api_camera_action(cam_id):
         if policy["tracking"] == "stationary":
             raise ValueError("Tracking is disabled for this fixed shot")
     camera_control.request_action(cam_id, body.get("action") if isinstance(body, dict) else None)
-    media_engine.disarm("Check framing after gimbal control")
+    media_engine.disarm("Check framing after gimbal control", production=True)
     return jsonify(ok=True), 202
 
 

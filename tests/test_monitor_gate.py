@@ -3,7 +3,7 @@ up by open microphones got the YouTube stream blocked)."""
 import json
 from pathlib import Path
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from test_control import EngineStateCase, m
 import network_manager as nm
