@@ -1376,6 +1376,7 @@
       <p id="director-suggest-info" class="text-xs text-slate-400 mb-4">💡 Suggest cuts: when a match camera is clearly better (10 points ahead for 2 s, at least 35,
         current camera on air for 8 s) it glows cyan on the Main tab and in match mode — click it to cut, or ignore it. Never during replays,
         with a reporting camera on air or in PiP / split layouts.</p>
+      {% include "tactics.html" %}
       <div class="bg-slate-900 rounded-lg border border-slate-700 p-3 mb-3" id="director-pitch">
         <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
           <h3 class="font-semibold text-white">📐 Pitch view</h3>
@@ -3867,6 +3868,7 @@
         ${rec.export?.state ? `<p role="status" class="text-sm">${esc(rec.export.marker ? 'Clip' : 'Highlight reel')} · ${esc(({running:'Exporting…',done:'Ready',failed:'Failed'})[rec.export.state])} ${esc(rec.export.message)}</p>` : ''}
         ${rec.error ? `<p class="text-xs font-semibold text-brand-amber">⚠ ${esc(rec.error)}</p>` : ''}
         ${actions ? `<div class="flex flex-wrap gap-2">${actions}</div>` : ''}
+        ${rec.tactics ? `<button class="dest-input text-sm" type="button" data-review-tactics="${esc(rec.id)}" data-film="${rec.file ? esc(recordingUrl(rec.id, rec.file)) : ''}">Review tactics</button>` : ''}
         <div data-player></div>
         <h4 class="text-sm font-semibold text-slate-300">⭐ Highlights</h4>
         ${markers}${chapters}${liveWindows(rec)}${isoFiles(rec)}${rec.cuts ? `<p class="text-xs text-slate-400">✂ ${rec.cuts} cuts logged · <a class="underline" href="${esc('/recordings/' + encodeURIComponent(rec.id) + '/cuts.csv')}">download cut log (CSV)</a></p>` : ''}`;
@@ -5233,5 +5235,10 @@
     loadHotspotConfig();
     pollLoop();
   </script>
+  <dialog id="tactics-review" class="rounded-xl bg-slate-900 text-slate-100 p-4 m-auto" style="width:min(96vw,800px)">
+    <form method="dialog" class="flex justify-between mb-3"><strong>Match analysis</strong><button>Close</button></form>
+    <div data-review></div>
+  </dialog>
+  <script src="{{ url_for('static', filename='tactics.js') }}"></script>
 </body>
 </html>

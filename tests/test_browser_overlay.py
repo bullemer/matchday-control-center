@@ -29,3 +29,20 @@ class OverlayTests(unittest.TestCase):
             self.assertFalse(overlay._publish(generation, b'late frame', 'ready'))
             self.assertEqual(overlay.path.read_bytes(), BLANK)
             self.assertEqual(overlay.status()['state'], 'off')
+
+    def test_unchanged_frame_preserves_overlay_and_refreshes_health(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            overlay = BrowserOverlay(Path(tmp)/'frame.png')
+            overlay._publish(0, b'first', 'ready')
+            with patch('browser_overlay.write_frame') as write:
+                overlay._publish(0, b'first', 'stale')
+                write.assert_not_called()
+            self.assertEqual(overlay.status()['state'], 'stale')
+            overlay.suspend(True)
+            overlay._publish(0, b'next', 'ready')
+            self.assertEqual(overlay.path.read_bytes(), BLANK)
+            overlay.suspend(False)
+            self.assertEqual(overlay.path.read_bytes(), b'next')
+            overlay.path.unlink()
+            overlay._publish(0, b'next', 'ready')
+            self.assertEqual(overlay.path.read_bytes(), b'next')

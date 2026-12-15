@@ -13,7 +13,7 @@ else
 fi
 [ -x ai-venv/bin/python ] || "$PY" -m venv $SYSTEM_SITE ai-venv
 ai-venv/bin/python -c "import torch" 2>/dev/null || ai-venv/bin/pip install -q torch --index-url https://download.pytorch.org/whl/cu124
-ai-venv/bin/pip install -q "ultralytics==8.4.153" huggingface_hub
+ai-venv/bin/pip install -q "ultralytics==8.4.153" "lap==0.5.12" huggingface_hub
 mkdir -p models
 ai-venv/bin/python - <<'PYEOF'
 import shutil

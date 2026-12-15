@@ -33,6 +33,8 @@ import falcon_cameras
 import falcon_setup
 import settings_store
 import ai_director
+import tactical_service
+import tactical_history
 import discovery
 
 from browser_overlay import BrowserOverlay, normalize_url
@@ -548,6 +550,37 @@ def api_settings_new_match():
 
 
 # --- AI Director ---------------------------------------------------------
+
+analytics = tactical_service.Service()
+
+
+def _analytics_worker():
+    analytics.worker(_workers_stop)
+
+
+@app.route("/api/tactics", methods=["GET", "POST"])
+@api_endpoint
+def api_tactics():
+    state = analytics.configure(request.get_json()) if request.method == 'POST' else analytics.status()
+    return jsonify(ok=True, **state)
+
+
+@app.route("/api/recordings/<sid>/tactics")
+@api_endpoint
+def recording_tactics(sid):
+    file = tactical_history.path(sid)
+    if not file.is_file():
+        return jsonify(ok=False, error='No analysis for this recording'), 404
+    fmt = request.args.get('format', 'review')
+    if fmt == 'csv':
+        return Response(tactical_history.export(file), mimetype='text/csv',
+                        headers={'Content-Disposition': f'attachment; filename="{sid}-tactics.csv"'})
+    if fmt == 'jsonl':
+        return send_file(file, as_attachment=True, download_name=f'{sid}-tactics.jsonl', max_age=0)
+    if fmt != 'review':
+        raise ValueError('Unknown analysis format')
+    return jsonify(ok=True, **tactical_history.review(file))
+
 
 @app.route("/api/director")
 @api_endpoint
@@ -2053,7 +2086,7 @@ def initialize():
     browser_overlay.start()
     browser_overlay.configure(_scoreboard["source"], _scoreboard["visible"], _scoreboard["overlay_url"])
     _write_scoreboard_file()
-    for target in (_overlay_worker, _diagnostics_worker, _background_init):
+    for target in (_overlay_worker, _diagnostics_worker, _background_init, _analytics_worker):
         worker = threading.Thread(target=target, daemon=True)
         _workers.append(worker)
         worker.start()

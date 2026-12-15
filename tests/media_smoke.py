@@ -170,6 +170,24 @@ def run():
                     if px[1] > 200 and px[0] < 80 and px[2] < 80:
                         delay = time.monotonic() - changed
                         break
+                # Keep the Score67 patch visible while adding and expiring the tactical
+                # field. Check the actual encoded program at the opposite corner.
+                sample = dict(pitch=dict(length=105, width=68), kits={'home':'#ff0000'},
+                              players=[dict(id=1, team='home', xy=[0, 0])], ball=None)
+                assert m.tactical_graphic(dict(sample, stamp=time.time()))
+                seen = False
+                for _ in range(150):
+                    frame = reader.stdout.read(160*90*3)
+                    pos = (75*160+133)*3
+                    r, g, b = frame[pos:pos+3]
+                    if 8 < r < 50 and 65 < g < 110 and 50 < b < 105 and g > r+25:
+                        seen = True
+                        assert frame[(5*160+5)*3+1] > 200
+                    elif seen and b > 140 and g < 60:
+                        break
+                else:
+                    raise AssertionError(('tactical graphic missing or stale', seen))
+                print('PASS: tactical graphic appears with Score67 and expires to live blue', flush=True)
             finally:
                 reader.kill(); reader.wait()
                 write_frame(m.FRAME_PATH, BLANK)

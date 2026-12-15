@@ -289,6 +289,30 @@ Each row should be independently reviewable and reversible. Keep new media proce
 
 **First merge.** Ship 01 with the existing camera API, setup controls, migration and tests. No media command changes. Begin 03 in parallel with 02. Do not wait for a new detector or four physical cameras to test timing.
 
+### G–M · Live tactics and match review
+
+15 December 2026 · First implementation in the existing Control Center. The
+[operator guide and validation record](live-analytics.md) distinguish local checks from field acceptance.
+These build on C–F. They can run with automatic cutting switched off. Live tactics and
+the broadcast graphic both start off.
+
+| Milestone | Available for rehearsal | Field acceptance still required |
+|---|---|---|
+| G · Player tracking | Per-camera ByteTrack on fresh AI Director detections, bounded queue, gap and reconnect handling | Label runs with crossings, fast pans and partial occlusions. Report ID switches, lost tracks and p95 input age for each rig. |
+| H · Team and identity | Operator shirt colours, temporal voting and unknown team, IDs scoped to tracking epochs | Check similar kits, referee and keeper confusion across lighting changes. Measure coverage alongside precision. |
+| I · Operator view | Tracked image for moving cameras, mini-pitch for checked fixed views, ball and team coverage | Rehearse on the actual laptop and phone. Confirm unmapped, frozen and disconnected feeds never imply live pitch positions. |
+| J · Match estimates | Time-weighted possession, unknown time, team heatmaps, nearest-player control and visible formation lines | Compare with manual labels over held-out match intervals. Evaluate dead balls, duels and narrow angles separately. |
+| K · Broadcast graphics | Independently armed mini-pitch in the output overlay with expiry and scoreboard priority | Verify legibility, delay and fallback against venue video and the chosen scoreboard. Rehearse replay, PiP and network loss. |
+| L · Multi-view fusion | Measured aligned groups, one player observation per camera per cluster, clock and calibration checks, disagreement handling | Verify correspondence through overlap, hand-off and recalibration against ground truth. Arrival-only fast cuts cannot establish spatial alignment. |
+| M · Match review | Recording-scoped samples, timeline, MP4 seek, totals, CSV and JSONL exports | Compare offsets at match start, halftime, recorder restart and end. Validate storage headroom and report usability on a real match. |
+
+**Moving-camera follow-up.** The current Falcon, Chameleon and phone lineup can run G, H,
+image-space I and M with coverage summaries. For pitch-space J–L with an all-moving lineup,
+the next dependency is independently checked per-frame registration. Label pitch markings
+during pans, zoom and occlusion. Require map confidence, immediate loss detection and
+reacquisition tests before enabling ground coordinates. A stationary calibration is unsafe
+once a gimbal moves.
+
 ### Data and observability
 
 Add a versioned per-session `director.jsonl` alongside the existing cut and ISO metadata. Record timebase, generation, input PTS, mapped time, confidence, buffer age, clock residual, selected angle, score components, rejects, command acknowledgements and cut result. Store compact sampled observations and every transition. Keep writing off the critical media path. Redact network credentials. On disk pressure drop diagnostic samples before disrupting program recording.
