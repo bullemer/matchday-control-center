@@ -62,16 +62,18 @@ can test player IDs, team colours, ball visibility, average visible tracks and m
   working file. It can remain there until replaced. Recording analytics exclude the preview.
 - [Service](../tactical_service.py) checks run, worker PID, view timestamps, map revision,
   mount, zoom and generation. Multi-view mode also checks the active aligned session,
-  clock tokens and a group age below 750 ms. Samples expire at 900 ms. The dashboard and
+  clock tokens and a group age below 750 ms (three analysis periods below 4 fps). Samples expire at 900 ms, or three analysis periods below 4 fps (1.5 s at 2 fps). The dashboard and
   [estimator](../tactics.py) issue no camera commands or cuts.
 - [Broadcast rendering](../tactical_graphic.py) happens on the analytics thread. The FIFO
   feeder can use a prepared frame only until expiry and while the base scoreboard is
-  unchanged. Score67 pixels take priority. Replay, reporter and multi-picture layouts
+  unchanged. After a scoreboard change it stays up to 0.3 s more, until the mini-pitch is
+  drawn on the new one; otherwise it would blink with a running match clock. Score67 pixels take priority. Replay, reporter and multi-picture layouts
   suppress the live layer. Video already encoded into a replay can contain earlier graphics.
 - [History](../tactical_history.py) writes `tactics-v1.jsonl` in the session directory
   while the recorder is healthy, at most 2.5 samples/s. It pauses below the recording
-  reserve plus join margin. Deleting the recording deletes its analysis. Live totals reset
-  when starting another run or changing recording session. Review aggregates all logged
+  reserve plus join margin. Deleting the recording deletes its analysis. Live totals
+  continue from the recording's log after a recorder interruption, Stop/Start or a server
+  restart. They start at zero with a new recording, or a new run without a recording. Review aggregates all logged
   runs in the recording. Keep home and away assignments consistent throughout.
 - Operator endpoints are `GET/POST /api/tactics` and `GET /api/recordings/<sid>/tactics`.
   Review aggregates every valid row and returns at most 1,800 timeline samples. Use

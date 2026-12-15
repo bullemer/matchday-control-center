@@ -89,6 +89,41 @@ class EngineTests(unittest.TestCase):
         media_engine.disarm(production=True)
         self.assertIsNone(media_engine._armed)
 
+    def test_fast_auto_pauses_for_framing_and_analysis_restarts(self):
+        import ai_director
+        import app
+        permit = dict(fast=True, engine=None, angles={"cam1": None, "cam2": None}, settings=media_engine._auto_signatures())
+        policy = dict(zoom="operator", tracking="local", max_zoom=10)
+        app.app.config.update(OPERATOR_PASSWORD="test", OPERATOR_USER="ops")
+        client = app.app.test_client()
+        def post(path, body):
+            return client.post(f"/api/cameras/cam1/{path}", json=body, auth=("ops", "test")).status_code
+        with patch.object(app, "get_cameras", return_value=[dict(id="cam1", shot_policy=policy)]), \
+                patch.object(app, "phone_config", return_value=dict(mode="gimbal")), \
+                patch.object(app.camera_control, "request_zoom", return_value=2), \
+                patch.object(app.camera_control, "request_action"), \
+                patch.dict(ai_director._settings, enabled=True, suggest=True), \
+                patch.object(ai_director, "_state_age", return_value=1e9):
+            status = media_engine.production_status
+            fast = patch.object(media_engine, "production_status", side_effect=lambda: dict(status(), mode="fast"))
+            fast.start()
+            self.addCleanup(fast.stop)
+            media_engine._armed = permit
+            self.assertEqual(post("zoom", {"step": 1}), 200)
+            self.assertEqual(post("action", {"action": "start_tracking"}), 202)
+            ai_director._update_suggestion()             # the worker crashed: no fresh analysis
+            self.assertIs(media_engine._armed, permit)
+            media_engine._armed = dict(engine=object(), angles={}, settings=None)
+            ai_director._suggester.current = None
+            post("zoom", {"step": 1})                    # the aligned program needs its fixed framing
+            self.assertIsNone(media_engine._armed)
+            self.assertEqual(media_engine._disarm_reason, "Check framing after zoom")
+            media_engine._armed = permit
+            ai_director._settings["suggest"] = False
+            ai_director._update_suggestion()
+            self.assertIsNone(media_engine._armed)
+            self.assertNotEqual(media_engine._disarm_reason, "Operator control")
+
     def test_arming_needs_the_fast_program_on_air(self):
         with patch.object(media_engine, "_aligned", None):
             with self.assertRaisesRegex(ValueError, "Switch fast cuts on"):

@@ -41,6 +41,17 @@ def samples(file):
             yield row
 
 
+def totals(sid):
+    """What this recording has logged so far, so the live panel continues after an interruption."""
+    result = Totals()
+    try:
+        for sample in samples(path(sid)):
+            result.add(sample)
+    except FileNotFoundError:
+        pass
+    return result
+
+
 def review(file, limit=900):
     totals, frames, stride = Totals(), [], 1
     last = None

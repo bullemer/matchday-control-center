@@ -117,7 +117,7 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(self.client.get('/recordings/'+sid+'/x.mp4').status_code,401)
 
     def test_replay_keeps_scoreboard_file_and_tally(self):
-        with patch.object(a,'get_replay_status',return_value={'active':True,'available':True}):
+        with patch.object(a.media_engine,'get_replay_status',return_value={'active':True,'available':True}):
             a._write_scoreboard_file()  # replay relays do not draw it; live returns with its score
             self.assertIn(' - ',Path(a.SCOREBOARD_PATH).read_text())
             with patch.object(a,'get_camera_status',return_value={'cam1':True}),patch.object(a,'get_stream_status',return_value={

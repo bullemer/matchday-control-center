@@ -11,7 +11,7 @@ import time
 from flask import Flask, jsonify, render_template, send_from_directory
 from werkzeug.serving import make_server
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from browser_overlay import BrowserOverlay, BLANK, write_frame
+from browser_overlay import BrowserOverlay, BLANK
 
 
 def wait(check, seconds=20):

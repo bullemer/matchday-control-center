@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import csv
 import io
 import json
@@ -299,6 +300,120 @@ class Integration(unittest.TestCase):
                 self.assertEqual(feeder._current(), file.read_bytes())
             overlay.write_frame(file, overlay.BLANK)
             self.assertEqual(feeder._current(), overlay.BLANK)
+
+    def test_graphic_does_not_blink_when_the_scoreboard_changes(self):
+        file = self.root / 'overlay.png'
+        def scoreboard(colour):
+            buf = io.BytesIO()
+            Image.new('RGBA', (overlay.WIDTH, overlay.HEIGHT), colour).save(buf, 'PNG')
+            overlay.write_frame(file, buf.getvalue())
+            return buf.getvalue()
+        feeder = overlay.OverlayFeeder(file)
+        with patch.object(media, '_overlay_feeder', feeder), patch.object(media, 'tactical_program', return_value=True), \
+                patch.object(media, 'get_active_camera', return_value='cam1'):
+            scoreboard((255, 0, 0, 90))
+            row = sample(time.time())
+            self.assertTrue(media.tactical_graphic(row, 60))
+            first = feeder._current()
+            new = scoreboard((0, 255, 0, 90))
+            self.assertEqual(feeder._current(), first)       # held until it is drawn again
+            feeder._changed -= overlay.GRAPHIC_HOLD_S
+            self.assertEqual(feeder._current(), new)         # never an old score for long
+            self.assertTrue(media.tactical_graphic(row, 60))
+            self.assertNotIn(feeder._current(), (first, new))
+            overlay.write_frame(file, overlay.BLANK)
+            self.assertEqual(feeder._current(), overlay.BLANK)
+
+    @contextmanager
+    def pitch(self):
+        """A mapped, healthy cam1. Yields what a test may change and step(stamp)."""
+        world = SimpleNamespace(now=1000., ready={'cam1': dict(generation=1, state='ready')}, reports={'cam1': dict(zoom=1)},
+                                current=dict(cams={'cam1': [1]}, pitch=PITCH), recording=(None, False))
+        def step(stamp=None):
+            (self.root / 'tracks.json').write_text(json.dumps(dict(
+                epoch='x', run=self.service.run, pid=1, group=None, pitch=PITCH,
+                geometry=pitch_map.revision(world.current), views={'cam1': view(world.now if stamp is None else stamp)})))
+            self.service.step()
+        world.step = step
+        with patch.object(ai, '_read_state', return_value=dict(phase='running', pid=1)), \
+                patch.object(ai, '_mounts', return_value={'cam1': 'fixed'}), \
+                patch.object(ai, 'effective_pitch', side_effect=lambda: world.current), \
+                patch.object(media, 'camera_readiness', side_effect=lambda: world.ready), \
+                patch.object(media, 'tactical_recording', side_effect=lambda: world.recording), \
+                patch.object(camera_control, 'recovery_inputs', side_effect=lambda: (world.reports, {})), \
+                patch('tactical_service.time.time', side_effect=lambda: world.now):
+            self.service.configure({'enabled': True})
+            yield world
+
+    def test_live_totals_survive_recorder_restart_and_stop_start(self):
+        sid = recordings.create_session('720p', 'Test')
+        recordings.new_part(sid)
+        recordings.part_started(sid, 990)
+        seconds = lambda: self.service.totals.report()['seconds']['home']
+        with self.pitch() as world:
+            def play(n):
+                for _ in range(n):
+                    world.now += .5
+                    world.step()
+            world.recording = sid, True
+            play(21)
+            self.assertEqual(seconds(), 10)
+            world.recording = sid, False            # the recorder restarts
+            play(6)
+            self.assertEqual(seconds(), 10)
+            self.assertIsNotNone(self.service.latest)
+            world.recording = sid, True
+            play(3)
+            before = seconds()
+            self.assertGreater(before, 10)
+            self.service.configure({'enabled': False})
+            self.service.configure({'enabled': True})
+            play(2)
+            self.assertGreaterEqual(seconds(), before)
+            self.assertEqual(self.service.totals.report(), history.review(history.path(sid))['totals'])
+            world.recording = None, False           # recording stopped: the totals stay and go on
+            before = seconds()
+            play(4)
+            self.assertGreater(seconds(), before)
+            other = recordings.create_session('720p', 'Next')
+            world.recording = other, True
+            play(1)
+            self.assertEqual(seconds(), 0)
+
+    def test_only_this_cameras_changes_stop_the_pitch(self):
+        with self.pitch() as world:
+            def alive():
+                world.now += .2
+                world.step()
+                return self.service.latest is not None
+            world.reports = {}
+            self.assertTrue(alive())
+            world.reports = {'cam1': dict(zoom=1)}      # the first report arrives late
+            self.assertTrue(alive())
+            world.reports = {}                          # the phone is quiet for a while
+            self.assertTrue(alive())
+            world.current = dict(world.current, cams={'cam1': [1], 'cam2': [2]})
+            self.assertTrue(alive())
+            world.reports = {'cam1': dict(zoom=2)}
+            self.assertFalse(alive())
+            world.reports = {'cam1': dict(zoom=1)}
+            self.assertTrue(alive())
+            world.current = dict(world.current, cams={'cam1': [3], 'cam2': [2]})
+            self.assertFalse(alive())
+            world.current = dict(world.current, cams={'cam1': [1]})
+            self.assertTrue(alive())
+            world.ready['cam1']['generation'] = 2       # reconnected
+            self.assertFalse(alive())
+
+    def test_slow_analysis_still_counts_possession(self):
+        with patch.dict(ai._settings, fps=2), self.pitch() as world:
+            for i in range(100):                        # 2 fps, results 0.5 s late, checked every 0.1 s
+                world.now = 1000 + i/10
+                world.step(1000 + max(0, i//5 - 1)/2)
+            self.assertGreater(self.service.totals.report()['seconds']['home'], 8)
+            world.now += 1.5
+            world.step(1000 + 9)
+            self.assertIsNone(self.service.latest)
 
 
 if __name__ == '__main__':

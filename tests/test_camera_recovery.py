@@ -1,8 +1,7 @@
 import unittest
-from unittest.mock import patch, Mock
+from unittest.mock import patch
 
 from camera_recovery import Recovery
-import media_engine as m
 import camera_control as cc
 
 

@@ -92,7 +92,7 @@ if __name__ == '__main__':
             patch.object(recordings, 'RECORDINGS_DIR', Path(tmp)), patch.dict(ai._settings, enabled=True), \
             patch.object(ai, '_pitch', dict(pitch=pitch_map.DEFAULT_PITCH, cams={})), \
             patch.object(ai, '_mounts', return_value={'cam1':'fixed'}), \
-            patch.object(media, 'tactical_recording', side_effect=lambda: next(Path(tmp).glob('*/session.json')).parent.name), \
+            patch.object(media, 'tactical_recording', side_effect=lambda: (next(Path(tmp).glob('*/session.json')).parent.name, True)), \
             patch.object(camera_control, 'recovery_inputs', return_value=({}, {})), \
             patch.object(media, 'camera_readiness', return_value={'cam1': dict(state='ready', generation=1)}):
         run(Path(tmp))

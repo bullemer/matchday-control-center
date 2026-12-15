@@ -143,7 +143,6 @@ def parse_battery(ajr):
 
 
 RECORD_STATES = {0: "recording", 1: "paused", 2: "idle", 3: "countdown"}
-NO_SD_CARD = 1001
 
 
 def parse_record_state(aka):
@@ -272,7 +271,7 @@ class Depay:
     def __init__(self, on_video, on_audio):
         self.on_video, self.on_audio = on_video, on_audio
         self.sps = self.pps = None
-        self.video_frames = self.audio_frames = self.bytes_in = 0
+        self.video_frames = self.bytes_in = 0
         self._frame = bytearray()
         self._frame_ts = -1
         self._rate, self._channels = 48000, 2
@@ -348,7 +347,6 @@ class Depay:
             if f_end > end:
                 return
             if f_end > h_end:  # a header without payload carries no frame
-                self.audio_frames += 1
                 self.on_audio(bytes(p[h_end:f_end]), pts_us if pts_us is not None else rtp_ts * 1000,
                               self._rate, self._channels)
             pos = f_end
