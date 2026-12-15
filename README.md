@@ -6,7 +6,7 @@ Facebook, Twitch and any other RTMP server at the same time, records and replays
 
 **XbotGo cameras:** an XbotGo Falcon connects directly, without a phone (see [below](#use-an-xbotgo-falcon-as-a-camera)). The companion phone app [Matchday Camera](https://github.com/bullemer/matchday-camera-android) (Android, formerly Chamelcon) turns an XbotGo Chameleon gimbal into a camera for this dashboard. It sends over SRT into a camera slot, reports battery and temperature, and takes tally, zoom and start/stop from here.
 
-**Live tactics** is an optional rehearsal feature under AI Director. See the [operator guide](docs/live-analytics.md) and [G–M roadmap](docs/multicamera-blueprint.md#gm--live-tactics-and-match-review) for moving-camera tracking, calibrated pitch estimates and recording review.
+**New and experimental** (rehearse before a real match): [fast cuts](#fast-cuts-between-moving-cameras) in about 0.2 s between moving cameras, with optional automatic cuts; a [synchronised program](#rehearse-a-synchronized-program) of fixed cameras on one measured timeline; [live tactics](#live-tactics-and-match-review) with player positions, possession, heatmaps and a mini-pitch on the program; Falcon [SD recording and gimbal centring](#use-an-xbotgo-falcon-as-a-camera) from the dashboard.
 
 **Scoreboard:** [Score67](https://github.com/bullemer/score67-de) ([score67.de](https://score67.de)) is a live scoreboard for football, basketball and tennis that is controlled from a phone. Its OBS overlay can replace the built-in scoreboard on the video: see [Scoreboard sources](#scoreboard-sources).
 
@@ -43,7 +43,7 @@ The assignment is saved. After a restart, a Wi-Fi dropout or switching the Falco
 
 The Falcon joins and saves a network only while that network is in range. With a single Wi-Fi adapter the laptop cannot run its hotspot and visit the Falcon's hotspot at once; in that case set the Falcon up once with [Matchday Camera](https://github.com/bullemer/matchday-camera-android) (**Setup → Add Wi-Fi network …**) while the dashboard's hotspot is on. After that the phone is not needed.
 
-SD-card recording and the pitch boundary are set in Matchday Camera; the dashboard does not control them yet. The direct connection needs the SRT library (`libsrt`, installed with ffmpeg on most systems) and the Python package `paho-mqtt`; tested with Falcon firmware 6.2.1.
+**SD card and gimbal.** The Falcon panel shows the SD card and how long the Falcon has been recording. **● Record on SD card** starts a recording on the Falcon itself, next to the live picture; pause, resume and **■ Stop SD recording** follow. If a pitch boundary is set on the Falcon it keeps to it, otherwise it records without one. A refusal is shown with its reason (no card, card full or unformatted, battery low, too hot, …). **Centre gimbal** lets the Falcon find its mechanical centre again: the camera turns, so it must be free to move and not on air; it is not possible while the Falcon records. The pitch boundary itself is still set in Matchday Camera. The direct connection needs the SRT library (`libsrt`, installed with ffmpeg on most systems) and the Python package `paho-mqtt`; tested with Falcon firmware 6.2.1.
 
 **Through a phone instead.** Matchday Camera (Chamelcon 0.17.0 or later) can also forward the Falcon's picture over SRT into a slot: choose **XbotGo Falcon** in the app, tap **Connect**, send to this laptop's address and a free camera slot under **Setup**, and tap **Start sending** on the **Live** tab.
 
@@ -346,6 +346,48 @@ timing, play, scores and decisions. The ordinary cut log remains the record of t
   for testing an automatic camera choice against the operator's.
 - GO LIVE starts on a match camera; a reporting camera only if no match camera publishes.
 
+### Fast cuts between moving cameras
+
+**Cams → Fast cuts → Switch on.** Every match camera is decoded all the time and the program
+runs through one local feed, so a cut takes a fraction of a second (about 0.2 s at the viewer)
+instead of two to three. Nothing has to be measured or calibrated: this works with cameras that
+follow play, such as a Falcon or a phone on a Chameleon. Cameras are not aligned to each other,
+so a cut can jump by the difference of their delays (typically 0.1 to 0.3 s).
+
+- One match camera supplies the sound through every cut: the one switched on in the mixer.
+  Follow and a second match camera's sound are not possible while fast cuts are on.
+- Reporting cameras, replays and picture-in-picture use the regular relay; the fast program
+  comes back by itself afterwards. A camera that drops out is skipped until it is back.
+- **Arm automatic cuts** lets the AI Director cut on its picture scores (needs AI Director
+  with Suggest). Slots set to Manual only are never chosen. A manual cut holds Auto for ten
+  seconds. Auto pauses, and stays armed, during a replay, a reporting camera, a zoom or
+  gimbal command, or while the analysis restarts. **Stop Auto** (bottom right) ends it.
+- The setting is not kept over a restart of the Control Center. Check with
+  `venv/bin/python tests/fast_smoke.py --inputs 4 --height 1080`.
+
+### Live tactics and match review
+
+**AI Director → Live tactics** turns the AI Director's detections into a picture of the game.
+Choose a camera (or **Aligned cameras**) and both shirt colours, then **Start analysis**.
+
+- **Any camera, including moving ones:** player tracks with short IDs and team colours,
+  and the ball, drawn on the picture. Grey means the team is unknown.
+- **A fixed camera with a checked pitch map** (at least five well-spaced marks, fit error up
+  to 3 m): positions in metres on the pitch, ball possession, a heatmap per team, space
+  control, the visible team shape, and **Show pitch on program**, a mini-pitch in the
+  bottom right corner of the broadcast and the recording. With the synchronised program,
+  two or more mapped cameras are merged.
+- **Recordings → Review tactics:** while recording, about two samples a second are saved
+  with the match. Scrub the timeline next to the video, switch the layers and download
+  CSV or JSONL. The live totals continue after a recorder interruption, Stop/Start or a
+  server restart, and match the saved review.
+
+IDs follow short tracks, not named players; possession counts only clearly attributed
+seconds. The analysis never moves a camera or cuts. Read the
+[operator guide](docs/live-analytics.md) before using it, and the
+[G–M roadmap](docs/multicamera-blueprint.md#gm--live-tactics-and-match-review) for what is planned.
+Existing installations add the tracker with `ai-venv/bin/python -m pip install lap==0.5.12`.
+
 ### Camera input settings (RTMP or SRT)
 
 Each camera card in 🎥 Cams has:
@@ -593,10 +635,14 @@ failed actions use an error HTTP status and `{ "ok": false, ... }`.
 | GET | `/recordings/<id>/<file>` | Watch a recorded file; `?download=1` to download |
 | POST | `/api/switch/<cam_id>` | Operator cut to cam1…cam6. External requests cannot authorize automatic cuts. |
 | POST | `/api/cameras/<cam_id>` | Save slot settings including `shot_role` and partial `shot_policy` updates in `data/cameras.json` |
-| POST | `/api/production` | `action` is prepare, take, detach, stop, arm or disarm. Prepare accepts `profile` and `delay_ms`. |
+| POST | `/api/production` | `action` is fast_on, fast_off, prepare, take, detach, stop, arm or disarm. Prepare accepts `profile` and `delay_ms`. |
+| POST | `/api/camera-sync` | Camera timing: `{action: start, cameras: [...], reference}` or `{action: stop}` |
+| POST | `/api/cameras/<cam_id>/binding` | Bind the phone or Chameleon that reports for the slot (`installation_id`, `mount_id`); `release: true` releases it |
+| GET, POST | `/api/tactics` | Live tactics: state, sample and totals; POST `enabled`, `graphic`, `source`, `home`, `away` |
+| GET | `/api/recordings/<id>/tactics` | Recording analysis for review; `?format=csv` or `?format=jsonl` to download |
 | GET | `/api/production/preview/<cam>` | Current aligned JPEG when available |
 | GET | `/api/falcon/find` | XbotGo Falcons on the laptop's networks: id, address, firmware, slot in use |
-| POST | `/api/cameras/<cam>/falcon` | `{id, host?, quality?}` take a Falcon's picture directly into the slot; `{remove: true}`; `{quality}`; `{mode}` (sport mode) |
+| POST | `/api/cameras/<cam>/falcon` | `{id, host?, quality?}` take a Falcon's picture directly into the slot; `{remove: true}`; `{quality}`; `{mode}` (sport mode); `{record: start\|pause\|resume\|stop}` SD recording; `{recenter: true}` |
 | GET, POST | `/api/falcon/setup` | GET: Falcons that can be put onto a Wi-Fi; POST `{id, route: network\|hotspot, host?, ssid, password}` sends the network to the Falcon |
 | POST | `/api/layout` | `mode`: single/pip/split, `main`, `secondary`, `position`: top-left/top-right/bottom-left/bottom-right |
 | POST | `/api/audio/mute` | `muted`: true/false — master mute of every source, mixer kept |
